@@ -20,6 +20,12 @@ Prinsip *shift-left* menempatkan pemeriksaan keamanan sedini mungkin, misalnya m
 
 Baseline diperlukan agar eksperimen dapat direproduksi. Versi operating system, Git, Docker, Compose, OpenSSL, cURL, konfigurasi daemon, dan mekanisme keamanan host harus dicatat. Tanpa informasi tersebut, perbedaan hasil antarpraktikan sulit ditelusuri.
 
+![Alur Logis Transformasi Digital menuju DevSecOps](../assets/gambar-01.png)
+*Gambar 1.1: Alur logis transformasi digital dari tekanan bisnis dan business agility menuju platform container-cloud dan kerangka DevSecOps dengan umpan balik berkelanjutan.*
+
+![Siklus DevSecOps dan Umpan Balik Keamanan](../assets/gambar-02.png)
+*Gambar 1.2: Siklus DevSecOps delapan tahap (Plan, Code, Build, Test, Release, Deploy, Operate, Monitor) berbasis security as code dan evidence as product.*
+
 ## 3. Alat dan Lingkungan
 
 | Komponen | Hasil identifikasi |

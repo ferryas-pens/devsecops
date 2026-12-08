@@ -23,6 +23,9 @@ Dalam hal pengelolaan state dan persistensi data, Docker menyediakan tiga mekani
 
 Docker Compose menyatukan arsitektur multi-container secara deklaratif dalam berkas YAML. Compose memudahkan pengelolaan siklus hidup (*lifecycle*) container, dependensi antar-layanan melalui `depends_on`, serta pengujian kesiapan layanan (*readiness/healthcheck*) menggunakan utilitas bawaan (seperti `pg_isready` pada PostgreSQL).
 
+![Model Network, Storage, dan Compose untuk Aplikasi Tiga Lapis](../assets/gambar-04.png)
+*Gambar 3.1: Model segmentasi jaringan (`frontend` dan `backend` internal) serta pemanfaatan media penyimpanan (`bind mount`, `tmpfs / secret`, dan `named volume`) pada arsitektur aplikasi tiga lapis berbasis Docker Compose.*
+
 ## 3. Alat dan Lingkungan
 
 | Komponen | Hasil identifikasi |

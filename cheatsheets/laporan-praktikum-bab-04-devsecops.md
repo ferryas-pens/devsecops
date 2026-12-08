@@ -113,6 +113,14 @@ Mind map Reverse Proxy menjelaskan alur komunikasi antara client, Nginx, dan bac
 - **Backend**: Server backend (seperti Flask, Node.js/Express, atau Apache) bertugas menjalankan logika bisnis dan pemrosesan data di dalam lingkungan internal yang terisolasi. Layanan ini bersifat tertutup dan tidak pernah mengekspos port-nya ke internet umum, melainkan hanya menerima request yang disaring dan diteruskan (`proxy_pass`) oleh Nginx.
 - **Security**: Lapisan keamanan pada proxy berfungsi melindungi backend dari serangan siber. Fiturnya meliputi Access Control untuk pembatasan IP/otentikasi, Rate Limiting untuk membatasi frekuensi request guna mencegah serangan DoS/brute force, serta Security Header untuk menyuntikkan header proteksi browser dari celah Clickjacking dan XSS.
 
+### Ilustrasi Arsitektur Reverse Proxy, Segmentasi Jaringan, dan Trust Boundary
+
+![Model Network, Storage, dan Compose untuk Aplikasi Tiga Lapis](../assets/gambar-04.png)
+*Gambar 4.1: Posisi Reverse Proxy (Nginx + TLS) pada jaringan `frontend` yang menerima trafik HTTPS dari port terpublikasi (`:443 / :80`) dan meneruskannya ke lapisan aplikasi di jaringan internal.*
+
+![Data-Flow Diagram dan Batas Kepercayaan Reverse Proxy](../assets/gambar-08.png)
+*Gambar 4.2: Contoh pemodelan batas kepercayaan (*trust boundary*) yang menempatkan Reverse Proxy dengan *TLS termination* pada **Trust zone: Edge** sebelum meneruskan permintaan ke layanan API di zona aplikasi.*
+
 ---
 
 ## 3. ALAT DAN LINGKUNGAN

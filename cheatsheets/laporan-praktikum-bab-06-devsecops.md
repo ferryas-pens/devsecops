@@ -69,6 +69,12 @@ flowchart TD
     SQLView --> PSQL
 ```
 
+![Arsitektur Observability: Fluent Bit dan Log Store PostgreSQL](../assets/gambar-19.png)
+*Gambar 6.1: Integrasi pipeline centralized logging pada **Observability plane** (kanan atas) di mana `Fluent Bit` mengumpulkan log dari container di **Runtime plane** dan menyimpannya ke `Log store (PostgreSQL)`.*
+
+![Aliran Audit Event menuju Central Log](../assets/gambar-08.png)
+*Gambar 6.2: Pemodelan aliran `audit event` dari layanan aplikasi di zona aplikasi menuju `Central log (security event)` pada **Trust zone: Data**.*
+
 ---
 
 ## 3. LANGKAH PRAKTIKUM & BUKTI EKSEKUSI (STEP-BY-STEP)

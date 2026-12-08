@@ -13,6 +13,9 @@ Sistem laboratorium ini mengimplementasikan alur pendaftaran mahasiswa baru (PMB
 | fluent-bit | Log Collector & Router | 127.0.0.1:2020, :24224 | Mengumpulkan log via Docker Fluentd logging driver, menampung buffer di disk lokal, dan merutekan log ke log-db. |
 | log-db | Centralized Log Storage | Internal (Terisolasi) | PostgreSQL 16 khusus analitik log terpusat. Menyimpan data tag, time, dan data JSONB dengan indeks GIN. |
 
+![Arsitektur Integrasi Runtime dan Observability Logging](../assets/gambar-19.png)
+*Gambar 6PMB.1: Konteks arsitektur terintegrasi antara **Runtime plane** (layanan web/API dan PostgreSQL) dan **Observability plane** (`Fluent Bit` -> `Log store PostgreSQL`), sejalan dengan alur pengumpulan log dari layanan PMB ke `log-db`.*
+
 ### Keamanan Log: Redaction dan Perlindungan Privasi
 
 Log yang tidak disaring berpotensi membocorkan rahasia penting perusahaan atau melanggar regulasi privasi data (seperti UU Perlindungan Data Pribadi). Pada laboratorium ini, fungsi redact() diimplementasikan untuk menyaring kata kunci sensitif (password, authorization, cookie, session, bearer, secret, token) menjadi [REDACTED]. Selain itu, informasi pribadi mahasiswa seperti nama lengkap dan alamat email tidak dimasukkan ke dalam payload event structured log; log hanya menyimpan pengenal pseudonim user\_ref dan registration\_id.

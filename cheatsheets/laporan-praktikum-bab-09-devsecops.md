@@ -102,6 +102,12 @@ sequenceDiagram
     end
 ```
 
+![Data-Flow Diagram Integrasi Keycloak OIDC pada Trust Zone Aplikasi](../assets/gambar-08.png)
+*Gambar 9.1: Pemodelan batas kepercayaan (*trust boundary*) yang menempatkan `Keycloak (identitas & role)` di **Trust zone: Aplikasi** untuk menerbitkan dan memvalidasi `token OIDC` bagi layanan API.*
+
+![Arsitektur Runtime Plane: Integrasi Keycloak, Flask API, dan Reverse Proxy](../assets/gambar-19.png)
+*Gambar 9.2: Posisi `Keycloak (OIDC · SSO · role)` pada **Runtime plane** yang terhubung dengan `Flask API` melalui alur autentikasi `OIDC` di belakang `Reverse proxy`.*
+
 ---
 
 ## 3. LANGKAH PRAKTIKUM & BUKTI EKSEKUSI (STEP-BY-STEP)

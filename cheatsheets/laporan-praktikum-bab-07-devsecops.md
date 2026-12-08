@@ -78,6 +78,9 @@ flowchart TD
     Browser -->|"Prometheus UI"| Prometheus
 ```
 
+![Arsitektur Observability: Prometheus, cAdvisor, Node Exporter, dan Grafana](../assets/gambar-19.png)
+*Gambar 7.1: Posisi komponen monitoring pada **Observability plane** (kanan bawah), menunjukkan integrasi `Prometheus (cAdvisor · node-exporter)` yang mengumpulkan metrik dari **Runtime plane** untuk divisualisasikan pada dashboard `Grafana`.*
+
 ---
 
 ## 3. LANGKAH PRAKTIKUM & BUKTI EKSEKUSI (STEP-BY-STEP)

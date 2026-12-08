@@ -87,6 +87,15 @@ flowchart TD
     end
 ```
 
+![Tumpukan Eksekusi Container dan Primitif Isolasi Kernel](../assets/gambar-03.png)
+*Gambar 8.1: Lapisan primitif isolasi kernel Linux (`namespaces`, `cgroups v2`, `capabilities`, `seccomp`, dan `AppArmor / SELinux`) yang menjadi fondasi mekanisme runtime hardening pada Bab 8.*
+
+![Peta Konsep Secure Build dan Kepercayaan Artefak](../assets/gambar-13.png)
+*Gambar 8.2: Peta konsep keamanan build dan artefak yang mencakup penggunaan base image terpercaya, BuildKit & isolasi build, serta pemindaian keamanan sebelum deployment.*
+
+![Arsitektur Terintegrasi Hardening Runtime, Trivy, Registry, dan Docker Secrets](../assets/gambar-19.png)
+*Gambar 8.3: Posisi kontrol keamanan Bab 8 dalam arsitektur DevSecOps menyeluruh: pemindaian `Trivy`, `Registry` privat, `Hardening runtime (non-root · read-only · caps)`, serta kontrol cross-cutting (`least privilege`, `drop capabilities`, `seccomp / AppArmor`, dan `Docker secrets`).*
+
 ---
 
 ## 3. LANGKAH PRAKTIKUM & BUKTI EKSEKUSI (STEP-BY-STEP)

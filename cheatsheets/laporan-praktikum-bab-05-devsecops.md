@@ -77,6 +77,9 @@ flowchart TD
     PGEngine --> Healthcheck
 ```
 
+![Model Network, Storage, dan Compose untuk Aplikasi Tiga Lapis — Posisi Database PostgreSQL](../assets/gambar-04.png)
+*Gambar 5.1: Ilustrasi penempatan layanan Database PostgreSQL pada jaringan internal `backend` yang terisolasi dari akses publik serta penggunaan `named volume` untuk menjamin persistensi data.*
+
 ---
 
 ## 3. LANGKAH PRAKTIKUM & BUKTI EKSEKUSI (EVIDENCE)

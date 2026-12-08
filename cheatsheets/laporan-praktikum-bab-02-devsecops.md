@@ -20,6 +20,9 @@ Arsitektur Docker terdiri dari tiga komponen utama: *Docker Client*, *Docker Dae
 
 Dari sudut pandang DevSecOps, isolasi container tidak setara dengan boundary hypervisor pada VM. Penggunaan fitur seperti `privileged mode`, bind mount socket Docker (`/var/run/docker.sock`), atau memasukkan pengguna ke dalam grup `docker` memberikan kewenangan yang setara dengan akses root pada host. Oleh karena itu, pengerasan (*hardening*) image—seperti penggunaan multi-stage build, base image minimal (misalnya Alpine), dan instruksi pengguna non-root—sangat krusial untuk diterapkan.
 
+![Tumpukan Eksekusi Container pada Linux](../assets/gambar-03.png)
+*Gambar 2.1: Tumpukan eksekusi container pada Linux, mulai dari Docker CLI dan daemon (`dockerd`) hingga `containerd`, `runc`, serta primitif isolasi kernel (`namespaces`, `cgroups v2`, `capabilities`, `seccomp`, `AppArmor / SELinux`) di atas host kernel bersama.*
+
 ## 3. Alat dan Lingkungan
 
 | Komponen | Hasil identifikasi |
