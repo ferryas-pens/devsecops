@@ -1,6 +1,8 @@
+
 # Materi Ajar — DevOps (DevSecOps Terintegrasi)
 
 Program Studi D4 Teknik Informatika — Politeknik Elektronika Negeri Surabaya (PENS).
+
 Materi praktikum bersumber dari buku ajar **"Buku Tutorial DevSecOps Praktis Berbasis Docker" (Bab 1–17)**, dipecah menjadi satu berkas Markdown per bab. Isi tiap bab identik dengan naskah asli; berkas ini hanya memisahkan per bab dan menautkannya.
 
 ## Identitas Mata Kuliah
@@ -23,31 +25,22 @@ Mata kuliah DevOps membekali mahasiswa dengan kemampuan merancang, membangun, da
 
 Disarankan: Sistem Operasi / Praktikum Sistem Operasi; Konsep Jaringan; Metodologi Agile / Pengembangan Perangkat Lunak. *(sesuaikan dengan struktur kurikulum prodi)*
 
-## Daftar Bab
+## Daftar Laporan Praktikum dan Tugas
 
-Kolom "Minggu" menunjukkan pemetaan ke RPS. Minggu 8 (UTS) dan Minggu 16 (UAS) tidak memuat bab baru. Urutan pengajaran Bab 11–14 sengaja ditata ulang dari urutan buku (Bab 14 diajarkan lebih dulu pada Minggu 12, lalu Bab 11–13 pada Minggu 13); lihat catatan di bawah tabel.
+Daftar laporan praktikum dan tugas pada folder [Rahadyan Danang S.P. - 3126640054](./cheatsheets/).
 
 | Bab | Judul | Minggu |
 | --- | --- | --- |
-| 1 | [Fondasi Teoretis dan Kerangka Kerja DevSecOps](laporan-praktikum-bab-01-devsecops.md) | 1 |
-| 2 | [Konsep Container dan Instalasi Docker](bab-02.md) | 2 |
-| 3 | [Docker Network, Volume, Bind Mount, tmpfs, dan Compose](bab-03.md) | 3 |
-| 4 | [Web Service Container: Apache, Nginx, Reverse Proxy, dan TLS](bab-04.md) | 4 |
-| 5 | [Database Service di Docker: PostgreSQL](bab-05.md) | 5 |
-| 6 | [Centralized Logging dengan Fluent Bit dan PostgreSQL](bab-06.md) | 6 |
-| 7 | [Monitoring Resource dengan Prometheus, cAdvisor, Node Exporter, dan Grafana](bab-07.md) | 7 |
-| 8 | [Docker Security: Hardening, Secrets, Trivy, dan Private Registry](bab-08.md) | 9 |
-| 9 | [Identity and Access Management dengan Keycloak di Docker](bab-09.md) | 10 |
-| 10 | [CI/CD Pipeline dengan Docker: Gitea, Drone CI, Registry, dan Deploy](bab-10.md) | 11 |
-| 11 | [Security Requirements dan Threat Modeling](bab-11.md) | 13 |
-| 12 | [Secure Coding, SAST, dan Secret Scanning](bab-12.md) | 13 |
-| 13 | [SCA, SBOM, dan Tata Kelola Dependensi](bab-13.md) | 13 |
-| 14 | [Secure Build, Image Scanning, Signing, dan Provenance](bab-14.md) | 12 |
-| 15 | [DAST, API Security Testing, dan Security Regression](bab-15.md) | 14 |
-| 16 | [Policy-as-Code, Runtime Security, dan Respons Insiden](bab-16.md) | 14 |
-| 17 | [Studi Kasus Terpadu: Platform Web Terkontainerisasi yang Aman dan Teramati](bab-17.md) | 15 |
-
-Catatan beban: Minggu 13 memadatkan tiga bab (11–13) dan Minggu 14 memadatkan dua bab (15–16). Pertimbangkan pembagian tugas/asesmen agar beban minggu tersebut proporsional.
+| 1 | [Fondasi Teoretis dan Kerangka Kerja DevSecOps](./cheatsheets/laporan-praktikum-bab-01-devsecops.md) | 1 |
+| 2 | [Konsep Container dan Instalasi Docker](./cheatsheets/laporan-praktikum-bab-02-devsecops.md) | 2 |
+| 3 | [Docker Network, Volume, Bind Mount, tmpfs, dan Compose](./cheatsheets/laporan-praktikum-bab-03-devsecops.md) | 3 |
+| 4 | [Web Service Container: Apache, Nginx, Reverse Proxy, dan TLS](./cheatsheets/laporan-praktikum-bab-04-devsecops.md) | 4 |
+| 5 | [Database Service di Docker: PostgreSQL](./cheatsheets/laporan-praktikum-bab-05-devsecops.md) | 5 |
+| 6 | [Centralized Logging dengan Fluent Bit dan PostgreSQL](./cheatsheets/laporan-praktikum-bab-06-devsecops.md) | 6 |
+| 6 (PMB) | Studi Kasus Bab 06 PMB | 6 |
+| 7 | [Monitoring Resource dengan Prometheus, cAdvisor, Node Exporter, dan Grafana](./cheatsheets/laporan-praktikum-bab-07-devsecops.md) | 7 |
+| 8 | [Docker Security: Hardening, Secrets, Trivy, dan Private Registry](./cheatsheets/laporan-praktikum-bab-08-devsecops.md) | 9 |
+| UTS | [Proyek UTS Kelompok 4: Axon Sales Dashboard](./cheatsheets/UTSDEVOPSKEL4.md) | 8 |
 
 ## Struktur 16 Minggu (ringkas)
 
