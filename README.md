@@ -29,7 +29,7 @@ Kolom "Minggu" menunjukkan pemetaan ke RPS. Minggu 8 (UTS) dan Minggu 16 (UAS) t
 
 | Bab | Judul | Minggu |
 | --- | --- | --- |
-| 1 | [Fondasi Teoretis dan Kerangka Kerja DevSecOps](bab-01.md) | 1 |
+| 1 | [Fondasi Teoretis dan Kerangka Kerja DevSecOps](laporan-praktikum-bab-01-devsecops.md) | 1 |
 | 2 | [Konsep Container dan Instalasi Docker](bab-02.md) | 2 |
 | 3 | [Docker Network, Volume, Bind Mount, tmpfs, dan Compose](bab-03.md) | 3 |
 | 4 | [Web Service Container: Apache, Nginx, Reverse Proxy, dan TLS](bab-04.md) | 4 |
