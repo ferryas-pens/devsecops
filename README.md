@@ -27,7 +27,7 @@ Disarankan: Sistem Operasi / Praktikum Sistem Operasi; Konsep Jaringan; Metodolo
 
 ## Daftar Laporan Praktikum dan Tugas
 
-Daftar laporan praktikum dan tugas pada folder [Rahadyan Danang S.P. - 3126640054](./cheatsheets/).
+Daftar laporan praktikum dan tugas pada folder [Dafa Ahmad Fahrisi- 3126640010](./cheatsheets/).
 
 | Bab | Judul | Minggu |
 | --- | --- | --- |
