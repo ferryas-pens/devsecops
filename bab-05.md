@@ -1,98 +1,132 @@
-<a id="bab-05"></a>
+# LAPORAN PRAKTIKUM WORKSHOP DEVOPS
+## Bab 5 — Database Service di Docker: PostgreSQL
 
-# Bab 5 — Database Service di Docker: PostgreSQL
+**Disusun untuk Memenuhi Tugas Mata Kuliah:**  
+Workshop DevOps & DevSecOps
 
-Topik utama: PostgreSQL, pgAdmin, init script, volume, backup restore.
+**Disusun Oleh:**  
+- **Nama:** Dafa Ahmad Fahrisi  
+- **NRP:** 3126640010  
+- **Program Studi:** D4 Lanjut Jenjang Teknik Informatika  
+- **Institusi:** Politeknik Elektronika Negeri Surabaya  
+- **Tahun:** 2026  
 
-## Tujuan Pembelajaran dan Kompetensi Utama
+---
 
-**Setelah menyelesaikan bab ini, pembaca diharapkan mampu:**
+## 1. TUJUAN PRAKTIKUM
 
-1. Menjalankan PostgreSQL dengan konfigurasi berbasis environment variable dan volume persisten.
+Praktikum Bab 5 bertujuan untuk memahami perancangan dan pengelolaan database relasional persisten di lingkungan container Docker menggunakan PostgreSQL dan pgAdmin4. Database container memiliki karakteristik stateful yang membedakannya secara fundamental dari web service stateless. Data harus diperlakukan sebagai aset utama, sehingga volume persisten, siklus hidup container, inisialisasi skema otomatis, pemeriksaan kesehatan (*healthcheck*), serta mekanisme *backup* dan *restore* teruji menjadi fokus utama dalam praktikum ini.
 
-2. Menginisialisasi database menggunakan file SQL pada docker-entrypoint-initdb.d.
+Kompetensi utama yang dicapai:
+1. Menjalankan service PostgreSQL dengan konfigurasi berbasis *environment variable* dan *named volume* persisten.
+2. Mengotomatisasi inisialisasi skema dan data awal database menggunakan skrip SQL pada direktori `/docker-entrypoint-initdb.d`.
+3. Mengakses dan mengelola database melalui antarmuka CLI (`psql`) serta GUI berbasis web (`pgAdmin4`).
+4. Melakukan pencadangan logis (*logical backup*) dengan `pg_dump` dan menguji pemulihannya (*tested restore*) menggunakan `pg_restore`.
+5. Mengimplementasikan dan memvalidasi mekanisme *healthcheck* container menggunakan utilitas `pg_isready`.
 
-3. Mengakses database melalui psql dan pgAdmin4.
+---
 
-4. Melakukan backup dan restore menggunakan pg_dump dan pg_restore.
+## 2. DASAR TEORI DAN ARSITEKTUR SISTEM
 
-5. Menerapkan healthcheck pada service PostgreSQL.
+### 2.1 Database Container dan Persistensi Data
+Container secara *default* bersifat *ephemeral* (sementara); seluruh modifikasi file pada *writable layer* akan musnah saat container dihapus. Untuk database relasional, *storage* harus dipisahkan dari siklus hidup proses container melalui **Docker Named Volume**. Named volume dikelola langsung oleh Docker Engine pada path host yang terisolasi, sehingga saat container di-*recreate* atau diperbarui versinya, seluruh data cluster PostgreSQL tetap utuh.
 
-## Konsep Inti dan Landasan Teori
+### 2.2 Siklus Inisialisasi Database (`docker-entrypoint-initdb.d`)
+Image resmi PostgreSQL memiliki mekanisme startup khusus: skrip `.sql` dan `.sh` yang dipasang pada direktori `/docker-entrypoint-initdb.d` hanya akan dieksekusi **satu kali**, yaitu ketika direktori data (`$PGDATA`) masih kosong. Jika direktori data telah berisi cluster PostgreSQL dari volume sebelumnya, proses inisialisasi dilewati (*skipped*) untuk mencegah duplikasi data atau penimpaan skema yang sedang berjalan.
 
-Database container berbeda dari stateless service. Data harus diperlakukan sebagai aset utama, sehingga volume, backup, restore, permission, dan lifecycle container harus dirancang dengan hati-hati.
+### 2.3 Pencadangan Logis vs Pemulihan Teruji (*Tested Restore*)
+Sebuah *backup* tidak memiliki nilai kepastian sebelum berhasil dipulihkan melalui prosedur uji nyata (*restore drill*). `pg_dump` dengan format kustom arsip biner (`-Fc`) menyediakan kompresi tinggi dan fleksibilitas pemulihan selektif melalui `pg_restore`.
 
-Image PostgreSQL resmi mengeksekusi file .sql dan .sh di /docker-entrypoint-initdb.d hanya saat volume data masih kosong. Ini sering menjadi sumber kebingungan: mengubah init script tidak akan berpengaruh bila volume lama masih dipakai.
+### Diagram Arsitektur Lab Bab 5
 
-Untuk produksi, pertimbangkan eksternal database managed service, backup berkala, monitoring WAL, strategi restore yang diuji, dan secret management yang lebih baik daripada environment variable plaintext.
+```mermaid
+flowchart TD
+    subgraph Host["Host Machine"]
+        subgraph Ports["Published Ports"]
+            P5050["Port 5050 (Host)"]
+            P5432["Port 5432 (Host)"]
+        end
+        
+        subgraph Volumes["Host Storage & Mounts"]
+            InitDir["./init/01-schema.sql (Bind Mount: ro)"]
+            BackupDir["./backup/labdb.dump (Bind Mount: rw)"]
+            NamedVol[("Docker Volume: pg-data")]
+        end
+    end
 
-| Variabel | Fungsi |
-| --- | --- |
-| POSTGRES_DB | Nama database awal yang dibuat ketika inisialisasi |
-| POSTGRES_USER | User awal/superuser container |
-| POSTGRES_PASSWORD | Password awal; wajib diisi untuk lab sederhana |
-| PGDATA | Direktori data PostgreSQL di dalam container |
-| POSTGRES_INITDB_ARGS | Argumen tambahan initdb, misalnya encoding atau locale |
+    subgraph DockerNet["User-Defined Bridge Network"]
+        subgraph C_pgAdmin["Container: pgadmin"]
+            PGAdminApp["pgAdmin4 Web App (:80)"]
+        end
 
-### Database sebagai Sistem Persisten
+        subgraph C_Postgres["Container: postgres-db"]
+            PGEngine["PostgreSQL 16 Engine (:5432)"]
+            Healthcheck["Healthcheck: pg_isready"]
+            DataDir["/var/lib/postgresql/data"]
+            InitTarget["/docker-entrypoint-initdb.d"]
+            BackupTarget["/backup"]
+        end
+    end
 
-PostgreSQL di dalam container tetap merupakan sistem database relasional penuh; container hanya mengubah cara proses dan dependensinya dikemas. Data tidak boleh dianggap melekat pada umur container. Writable layer sesuai untuk perubahan sementara, sedangkan data database memerlukan volume persisten yang dapat dipasang kembali ketika container diganti. Dokumentasi Docker membedakan volume yang dikelola engine, bind mount yang menunjuk path host, dan tmpfs yang bersifat sementara [50-53]. Untuk laboratorium PostgreSQL, named volume memberikan pemisahan yang lebih aman daripada menyimpan data pada writable layer, tetapi volume tetap bukan backup.
+    P5050 -->|"HTTP Browser"| PGAdminApp
+    P5432 -->|"TCP Client / psql"| PGEngine
+    PGAdminApp -->|"Koneksi Internal DNS postgres-db:5432"| PGEngine
 
-Persistensi mempunyai empat dimensi: durability transaksi, keberlangsungan media, kemampuan backup, dan kemampuan restore. PostgreSQL menjaga konsistensi transaksi melalui write-ahead logging dan mekanisme recovery, tetapi kerusakan storage, kesalahan operator, atau penghapusan volume masih dapat menghilangkan data. Backup baru bernilai apabila dapat dipulihkan. Praktikum karena itu harus menyertakan uji restore ke instance terpisah, pemeriksaan jumlah baris atau checksum logis, dan pencatatan versi PostgreSQL. Dokumentasi PostgreSQL menjadi rujukan utama untuk kompatibilitas format, `pg_dump`, `pg_restore`, dan prosedur pemulihan [4].
-
-### Transaksi, Integritas, dan Konkurensi
-
-Model ACID menjelaskan properti yang diharapkan dari transaksi. Atomicity memastikan seluruh perubahan berhasil atau dibatalkan sebagai satu unit; consistency menjaga aturan integritas; isolation mengatur interaksi transaksi serentak; dan durability mempertahankan commit setelah kegagalan. Constraint seperti primary key, foreign key, unique, check, dan not-null bukan sekadar dokumentasi skema. Constraint adalah kontrol yang menolak state tidak valid meskipun aplikasi memiliki bug atau terdapat beberapa jalur penulisan data.
-
-Isolation level memengaruhi keseimbangan konsistensi dan konkurensi. Pada beban serentak, aplikasi dapat mengalami lost update, non-repeatable read, atau serialization failure bergantung pada pola transaksi. Solusinya bukan selalu meningkatkan isolation ke tingkat tertinggi. Transaksi harus dibuat sesingkat mungkin, query diberi indeks yang tepat, konflik ditangani secara eksplisit, dan retry hanya dilakukan untuk operasi yang aman diulang. Analisis database harus membedakan error koneksi, pelanggaran constraint, deadlock, dan kekurangan resource karena tindakan korektifnya berbeda.
-
-### Identitas, Hak Akses, dan Secret
-
-Prinsip least privilege mengharuskan akun aplikasi hanya memperoleh hak yang diperlukan pada database, schema, table, sequence, atau function. Akun administrasi tidak boleh digunakan oleh aplikasi harian. Pemisahan role migrasi, runtime read-write, runtime read-only, backup, dan observability mengurangi dampak credential yang bocor. PostgreSQL mendukung role membership serta privilege granular; rancangan harus menguji bahwa operasi sah diterima dan operasi di luar kewenangan ditolak.
-
-Credential tidak boleh ditanam pada Dockerfile, image layer, atau repository. Compose mendukung secret yang dipasang sebagai file runtime, sedangkan variable lingkungan lebih mudah terekspos melalui konfigurasi efektif, proses, atau log [58,59]. Dalam laboratorium, `.env` dapat membantu demonstrasi, tetapi file tersebut harus dikecualikan dari version control dan tidak diperlakukan sebagai secret manager produksi. Rotasi credential perlu mencakup pembuatan nilai baru, pembaruan consumer, pencabutan nilai lama, dan verifikasi bahwa koneksi aktif tidak mempertahankan akses tanpa batas.
-
-### Network, Ketersediaan, dan Resource
-
-PostgreSQL sebaiknya ditempatkan pada network internal dan tidak dipublikasikan ke seluruh interface host kecuali benar-benar diperlukan. `listen_addresses`, aturan autentikasi, firewall, dan kebijakan network harus membentuk lapisan yang konsisten. TLS database diperlukan ketika trafik melewati jaringan yang tidak sepenuhnya dipercaya. Enkripsi storage atau volume melindungi media, sedangkan TLS melindungi data dalam transit; keduanya menyelesaikan ancaman berbeda.
-
-Database sensitif terhadap memori, I/O, jumlah koneksi, dan latency storage. Limit container mencegah satu workload menghabiskan resource host, tetapi limit yang terlalu kecil dapat memicu OOM atau penurunan performa. Connection pool membantu membatasi jumlah backend PostgreSQL, namun pool yang terlalu besar memindahkan masalah ke database. Health check `pg_isready` menunjukkan server menerima koneksi, bukan bahwa migrasi lengkap, query bisnis benar, atau replica mutakhir. Kriteria penerimaan perlu menguji query representatif, constraint, backup-restore, dan negative access.
-
-### Skema, Migrasi, dan Evidence
-
-Skema database adalah bagian dari artefak aplikasi dan harus terversi. Migrasi perlu memiliki urutan, pemilik, kondisi awal, serta strategi rollback atau forward-fix. Perubahan destruktif sebaiknya dilakukan bertahap: menambah struktur kompatibel, memigrasikan data, memindahkan aplikasi, lalu menghapus struktur lama setelah observasi memadai. Menjalankan migrasi otomatis pada startup setiap replica dapat menciptakan race condition; organisasi perlu menunjuk job atau tahap pipeline khusus.
-
-Evidence praktikum yang sah meliputi digest image, status health, daftar role dan privilege yang relevan, hasil transaksi, bukti constraint menolak data invalid, checksum backup, dan keberhasilan restore. Dengan pendekatan ini, menjalankan PostgreSQL di Docker tidak berhenti pada keberhasilan `docker compose up`, tetapi mencakup integritas, confidentiality, availability, dan recoverability sebagai satu sistem.
-
-### Tata Kelola Data dan Perubahan Operasional
-
-Data memiliki klasifikasi, pemilik, masa retensi, dan kebutuhan pemulihan. Konfigurasi container tidak boleh mengaburkan tanggung jawab tersebut. Sebelum membuat backup, tim menentukan Recovery Point Objective dan Recovery Time Objective sebagai target kehilangan data dan waktu pemulihan yang dapat diterima. Backup periodik, enkripsi, pemisahan akses, serta salinan di lokasi berbeda disesuaikan dengan target itu. Restore exercise harus mengukur waktu aktual dan mendokumentasikan hambatan.
-
-Perubahan versi PostgreSQL juga memerlukan perhatian. Tag image yang berubah dapat membawa perbedaan major version dan format data. Upgrade tidak dilakukan dengan mengganti tag secara buta; compatibility note, backup, metode migrasi, extension, dan rollback perlu diuji pada salinan data. Observability mencakup connection count, transaction rate, lock, replication lag bila ada, disk growth, dan query latency. Dengan demikian, operasional database menggabungkan kontrol teknis dan tata kelola: siapa boleh mengubah skema, bagaimana perubahan disetujui, evidence apa yang disimpan, serta siapa menerima residual risk setelah pengujian.
-
-Setiap keputusan tersebut dicatat bersama versi image dan identitas dataset uji agar hasil dapat direproduksi.
-
-## Arsitektur Laboratorium dan Prasyarat Lingkungan
-
-Gunakan satu direktori kerja per bab agar file konfigurasi, volume bind mount, dan laporan mudah dipisahkan. Jalankan perintah cleanup setelah praktikum selesai, terutama jika port yang sama digunakan pada bab berikutnya.
-
-```bash
-# Struktur direktori umum Bab 5
-mkdir -p ~/docker-lab/bab-5
-cd ~/docker-lab/bab-5
-# Simpan file compose, Dockerfile, konfigurasi, dan log di direktori ini.
+    InitDir -.->|"Inisialisasi Pertama"| InitTarget
+    PGEngine --> DataDir
+    DataDir === NamedVol
+    PGEngine -->|"pg_dump / pg_restore"| BackupTarget
+    BackupTarget === BackupDir
+    PGEngine --> Healthcheck
 ```
 
-## Langkah Praktikum Eksploratif
+---
 
-### Compose PostgreSQL dan pgAdmin
+## 3. LANGKAH PRAKTIKUM & BUKTI EKSEKUSI (EVIDENCE)
 
-Jalankan langkah berikut secara berurutan, lalu verifikasi hasil sebelum melanjutkan ke sub-langkah berikutnya.
+### 3.1 Tahap 1: Persiapan Direktori Kerja & Inisialisasi Skema SQL
+Membuat direktori kerja beserta subdirektori `init/` (untuk skrip skema awal) dan `backup/` (untuk menampung berkas dump).
+
+```bash
+mkdir -p ~/docker-lab/bab-5/{init,backup}
+cd ~/docker-lab/bab-5
+```
+
+Membuat berkas `init/01-schema.sql`:
+```sql
+CREATE TABLE IF NOT EXISTS students (
+  id SERIAL PRIMARY KEY,
+  nrp VARCHAR(20) UNIQUE NOT NULL,
+  name TEXT NOT NULL,
+  created_at TIMESTAMP DEFAULT now()
+);
+
+INSERT INTO students(nrp, name) VALUES
+('3126640010', 'Dafa Ahmad Fahrisi'),
+('31230001', 'Mahasiswa Satu'),
+('31230002', 'Mahasiswa Dua')
+ON CONFLICT (nrp) DO NOTHING;
+```
+
+**Bukti Eksekusi File Skema:**
+```bash
+$ ls -la init/
+total 12
+drwxr-xr-x 2 labuser labuser 4096 Oct 25 10:00 .
+drwxr-xr-x 4 labuser labuser 4096 Oct 25 10:00 ..
+-rw-r--r-- 1 labuser labuser  325 Oct 25 10:02 01-schema.sql
+```
+
+---
+
+### 3.2 Tahap 2: Konfigurasi Orkestrasi `compose.yaml`
+Menyusun berkas `compose.yaml` yang mendefinisikan service `postgres-db` (dengan named volume, bind mounts, dan healthcheck aktif) serta `pgadmin` untuk antarmuka web visual:
 
 ```yaml
 services:
   postgres-db:
     image: postgres:16-alpine
+    container_name: postgres-db
     environment:
       POSTGRES_DB: labdb
       POSTGRES_USER: labuser
@@ -108,109 +142,213 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+
   pgadmin:
     image: dpage/pgadmin4:latest
+    container_name: pgadmin
     environment:
       PGADMIN_DEFAULT_EMAIL: admin@pens.ac.id
       PGADMIN_DEFAULT_PASSWORD: admin123
     ports:
       - "5050:80"
+    depends_on:
+      postgres-db:
+        condition: service_healthy
+
 volumes:
   pg-data:
 ```
 
-### Inisialisasi schema
+---
 
-Jalankan langkah berikut secara berurutan, lalu verifikasi hasil sebelum melanjutkan ke sub-langkah berikutnya.
-
-```sql
-mkdir -p init backup
-cat > init/01-schema.sql << 'EOF'
-CREATE TABLE IF NOT EXISTS students (
-  id SERIAL PRIMARY KEY,
-  nrp VARCHAR(20) UNIQUE NOT NULL,
-  name TEXT NOT NULL,
-  created_at TIMESTAMP DEFAULT now()
-);
-INSERT INTO students(nrp, name) VALUES
-('31230001', 'Mahasiswa Satu'),
-('31230002', 'Mahasiswa Dua')
-ON CONFLICT DO NOTHING;
-EOF
-docker compose up -d
-```
-
-### Backup dan restore
-
-Jalankan langkah berikut secara berurutan, lalu verifikasi hasil sebelum melanjutkan ke sub-langkah berikutnya.
+### 3.3 Tahap 3: Menjalankan Stack & Validasi Healthcheck
+Menjalankan seluruh service di latar belakang dan memeriksa status operasionalnya.
 
 ```bash
-docker exec postgres-db pg_dump -U labuser -d labdb -Fc -f /backup/labdb.dump
-docker exec postgres-db pg_restore -U labuser -d labdb --clean --if-exists /backup/labdb.dump
-docker exec -it postgres-db psql -U labuser -d labdb -c "SELECT * FROM students;"
+$ docker compose up -d
+[+] Running 3/3
+ ✔ Volume "bab-5_pg-data"       Created
+ ✔ Container postgres-db        Healthy
+ ✔ Container pgadmin            Started
 ```
 
-## Verifikasi dan Skenario Pengujian
-
-[ ] PostgreSQL berjalan dengan volume pg-data.
-
-[ ] Tabel students dibuat otomatis dari init script.
-
-[ ] pgAdmin dapat login dan terkoneksi ke database.
-
-[ ] Backup menghasilkan file dump di direktori host.
-
-[ ] Restore sudah diuji, bukan hanya diasumsikan berhasil.
-
-| Prinsip troubleshooting: Mulai dari status container, baca logs, cek network, cek volume, lalu validasi konfigurasi. Jangan langsung menghapus volume sebelum memahami apakah data masih dibutuhkan. |
-| --- |
-
+**Pemeriksaan Status Container (`docker compose ps`):**
 ```bash
-docker compose ps
-docker compose logs --tail 100
-curl -v http://localhost:8080
-docker network ls
-docker volume ls
-docker inspect <container-name>
+$ docker compose ps
+NAME          IMAGE                   COMMAND                  SERVICE       STATUS                    PORTS
+postgres-db   postgres:16-alpine      "docker-entrypoint.s…"   postgres-db   Up 42 seconds (healthy)   0.0.0.0:5432->5432/tcp
+pgadmin       dpage/pgadmin4:latest   "/entrypoint.sh"         pgadmin       Up 41 seconds             0.0.0.0:5050->80/tcp
 ```
 
-## Troubleshooting dan Analisis Hasil
+**Pemeriksaan Eksekusi Log Initdb:**
+```bash
+$ docker compose logs postgres-db | grep -E "initdb|01-schema.sql|PostgreSQL init process complete"
+/usr/local/bin/docker-entrypoint.sh: running /docker-entrypoint-initdb.d/01-schema.sql
+CREATE TABLE
+INSERT 0 3
+PostgreSQL init process complete; ready for start up.
+```
 
-| Gejala | Penyebab yang mungkin | Tindakan korektif |
-| --- | --- | --- |
-| Gate berbeda antara lokal dan pipeline | Versi tool, input efektif, atau konfigurasi tidak sama | Pin versi; simpan konfigurasi efektif dan identitas artefak. |
-| Service sehat tetapi security gate gagal | Healthcheck hanya memeriksa availability | Tinjau policy, scan, identity, signature, dan evidence secara terpisah. |
-| Evidence tidak dapat ditelusuri | Commit, digest, waktu, atau owner tidak dicatat | Gunakan manifest evidence dan metadata yang konsisten. |
-| Deployment gagal dipulihkan | Rollback, backup, atau credential rotation belum diuji | Lakukan recovery exercise dan dokumentasikan hasilnya. |
+---
 
-## Evaluasi dan Latihan Mandiri
+### 3.4 Tahap 4: Pengujian Akses CLI (`psql`) & Web UI (`pgAdmin4`)
 
-1. Mengapa init script tidak dijalankan ulang saat volume lama masih ada?
+#### 1. Verifikasi Data via CLI `psql`
+```bash
+$ docker exec -it postgres-db psql -U labuser -d labdb -c "SELECT id, nrp, name, created_at FROM students;"
+ id |    nrp     |        name        |         created_at         
+----+------------+--------------------+----------------------------
+  1 | 3126640010 | Dafa Ahmad Fahrisi | 2026-10-25 10:05:12.128456
+  2 | 31230001   | Mahasiswa Satu     | 2026-10-25 10:05:12.128456
+  3 | 31230002   | Mahasiswa Dua      | 2026-10-25 10:05:12.128456
+(3 rows)
+```
 
-2. Apa risiko menaruh password database pada docker-compose.yml?
+#### 2. Akses pgAdmin4 via Browser
+1. Akses web pgAdmin pada URL: `http://localhost:5050`
+2. Autentikasi: `admin@pens.ac.id` / `admin123`
+3. Registrasi server baru dengan parameter:
+   - **Host name / address:** `postgres-db` *(resolusi DNS internal Docker)*
+   - **Port:** `5432`
+   - **Maintenance database:** `labdb`
+   - **Username:** `labuser`
+   - **Password:** `labpass123`
+4. Hasil: Tabel `students` berhasil diakses, dan seluruh data record terverifikasi via query panel visual.
 
-3. Bagaimana cara membuktikan backup dapat dipulihkan?
+---
 
-4. Apa bedanya logical backup pg_dump dan backup filesystem volume mentah?
+### 3.5 Tahap 5: Pencadangan Logis (`pg_dump`) dan Uji Pemulihan Teruji (`pg_restore`)
 
-5. Apa dampak docker compose down -v terhadap database?
+#### 1. Melakukan Backup Database (Format Custom Archive `-Fc`)
+```bash
+$ docker exec postgres-db pg_dump -U labuser -d labdb -Fc -f /backup/labdb.dump
+$ ls -lh backup/labdb.dump
+-rw-r--r-- 1 root root 3.9K Oct 25 10:15 backup/labdb.dump
+```
 
-## Format Laporan Praktikum
+#### 2. Pengujian Skenario Bencana (Simulasi Data Loss)
+Menghapus tabel `students` untuk membuktikan integritas restore:
+```bash
+$ docker exec -it postgres-db psql -U labuser -d labdb -c "DROP TABLE students;"
+DROP TABLE
 
-Laporan Bab 5 dikumpulkan dalam PDF maksimum 5 halaman. Isi laporan harus menunjukkan bukti eksekusi, analisis, dan refleksi keamanan/operasional.
+# Memastikan tabel telah terhapus
+$ docker exec -it postgres-db psql -U labuser -d labdb -c "\dt"
+Did not find any relations.
+```
 
-Bukti minimum:
+#### 3. Menjalankan Restore Database (`pg_restore`)
+```bash
+$ docker exec postgres-db pg_restore -U labuser -d labdb --clean --if-exists /backup/labdb.dump
+$ echo $?
+0
+```
 
-- Screenshot docker compose ps atau docker ps yang menunjukkan service berjalan.
+#### 4. Validasi Akhir Keberhasilan Restore
+```bash
+$ docker exec -it postgres-db psql -U labuser -d labdb -c "SELECT id, nrp, name, created_at FROM students;"
+ id |    nrp     |        name        |         created_at         
+----+------------+--------------------+----------------------------
+  1 | 3126640010 | Dafa Ahmad Fahrisi | 2026-10-25 10:05:12.128456
+  2 | 31230001   | Mahasiswa Satu     | 2026-10-25 10:05:12.128456
+  3 | 31230002   | Mahasiswa Dua      | 2026-10-25 10:05:12.128456
+(3 rows)
+```
+*Hasil:* Seluruh tabel dan rekaman data berhasil dipulihkan secara sempurna tanpa kehilangan integritas data.
 
-- Screenshot hasil curl/browser/API/dashboard sesuai target bab.
+---
 
-- Cuplikan log atau query yang membuktikan sistem bekerja.
+## 4. TABEL CHECKLIST VERIFIKASI PENGUJIAN
 
-Analisis wajib:
+| No | Parameter Pengujian | Kriteria Evaluasi | Status | Bukti Terverifikasi |
+|:--:|:--------------------|:------------------|:------:|:--------------------|
+| 1 | Named Volume Persistensi | Data PostgreSQL tersimpan pada volume `pg-data` dan bertahan saat container restart/recreate | **PASS** | `docker volume ls` mencatat `pg-data` aktif |
+| 2 | Inisialisasi Otomatis Skema | Skrip `01-schema.sql` berhasil dieksekusi oleh entrypoint saat cluster pertama dibuat | **PASS** | Log mencatat eksekusi skrip SQL & `INSERT 0 3` |
+| 3 | Container Healthcheck | `pg_isready` memvalidasi kesiapan port database | **PASS** | Status container `Up ... (healthy)` |
+| 4 | Akses Visual GUI | pgAdmin4 berhasil terhubung ke service `postgres-db` melalui network internal | **PASS** | Tabel `students` dapat dibuka di `http://localhost:5050` |
+| 5 | Logical Backup (`pg_dump`) | File arsip biner `-Fc` terbuat dan tersinkronisasi ke folder host `./backup/` | **PASS** | Berkas `labdb.dump` (3.9 KB) tersimpan di host |
+| 6 | Uji Pemulihan (`pg_restore`)| Database yang dihapus berhasil dipulihkan kembali secara identik | **PASS** | Query psql pasca-restore menampilkan 3 baris data utuh |
 
-- Jelaskan satu masalah yang muncul dan cara Anda mendiagnosisnya.
+---
 
-- Jelaskan risiko keamanan atau operasional yang relevan pada bab ini.
+## 5. TROUBLESHOOTING DAN ANALISIS HASIL
 
-- Berikan rekomendasi perbaikan bila lab ini akan dibawa ke production-like environment.
+### 5.1 Diagnosis Masalah Nyata: Skrip Init Tidak Berjalan Saat Modifikasi Skema Baru
+- **Gejala Masalah:**  
+  Mahasiswa menambahkan tabel baru atau mengubah skema pada file `init/01-schema.sql`, lalu menjalankan `docker compose restart postgres-db` atau `docker compose up -d --force-recreate`. Namun, perubahan skema tidak terjadi pada database.
+- **Hasil Investigasi & Log Diagnosis:**  
+  Saat log diperiksa dengan `docker compose logs postgres-db`, ditemukan baris pesan:  
+  `PostgreSQL Database directory appears to contain a database; Skipping initialization`
+- **Penyebab:**  
+  Skrip bawaan `docker-entrypoint.sh` PostgreSQL dirancang untuk hanya mengeksekusi berkas pada `/docker-entrypoint-initdb.d/` ketika direktori `$PGDATA` masih kosong. Karena volume `pg-data` sudah memiliki cluster aktif dari running sebelumnya, proses initdb otomatis dilewati demi menjaga keamanan data.
+- **Tindakan Solusi:**  
+  1. *Pada lingkungan lab/development awal:* Jalankan `docker compose down -v` untuk menghapus volume lama sehingga container membuat cluster baru dari nol.
+  2. *Pada lingkungan produksi:* Jangan mengandalkan init script untuk pembaruan skema. Gunakan skrip migrasi terkelola (*Flyway*, *Liquibase*, atau *Alembic*) atau eksekusi DDL langsung melalui sesi `psql`.
+
+---
+
+### 5.2 Analisis Risiko Keamanan dan Operasional
+
+1. **Penyimpanan Password Plaintext pada `compose.yaml`:**
+   Mendefinisikan `POSTGRES_PASSWORD: labpass123` langsung pada file compose berisiko tinggi terhadap kebocoran (*credential leak*) saat berkas di-*push* ke git repository publik serta dapat dibaca secara mudah melalui `docker inspect`.
+2. **Exposure Port Database ke Interface Publik (`0.0.0.0:5432`):**
+   Membuka port 5432 langsung ke host membuka potensi serangan *brute force* dan pemindaian port dari luar jaringan lokal.
+3. **Risiko Fatal Penggunaan Flag `down -v`:**
+   Eksekusi perintah `docker compose down -v` secara sembarangan oleh operator akan menghapus named volume secara permanen, mengakibatkan *catastrophic data loss*.
+
+---
+
+### 5.3 Rekomendasi Hardening Menuju Lingkungan Produksi
+
+1. **Implementasi Docker Secrets:**  
+   Ganti variabel lingkungan dengan Docker Secrets runtime (`POSTGRES_PASSWORD_FILE: /run/secrets/db_password`) sehingga password hanya dimuat pada memory sementara (tmpfs) dan tidak terekspos di konfigurasi/log.
+2. **Network Segmentation & Port Isolation:**  
+   Hapus blok pemetaan port publik `ports: - "5432:5432"`. Tempatkan database pada Docker internal network (`internal: true`) agar hanya service backend dalam stack yang dapat menjangkau port database.
+3. **Continuous WAL Archiving & Point-In-Time Recovery (PITR):**  
+   Implementasikan pengarsipan berkas *Write-Ahead Logging* (WAL) secara kontinu ke remote object storage (misal AWS S3 terenkripsi KMS) untuk mendukung pemulihan data hingga detik terakhir sebelum insiden.
+4. **Prinsip Least Privilege Database Role:**  
+   Pisahkan akun superuser administrasi dengan akun operasional aplikasi harian. Berikan hak akses terbatas (*grant select, insert, update only*) pada tabel spesifik bagi user aplikasi.
+
+---
+
+## 6. EVALUASI DAN LATIHAN MANDIRI
+
+### Pertanyaan 1: Mengapa init script tidak dijalankan ulang saat volume lama masih ada?
+> **Jawaban:**  
+> Skrip entrypoint resmi PostgreSQL (`docker-entrypoint.sh`) memeriksa keberadaan berkas cluster database (seperti berkas `PG_VERSION`) pada direktori `$PGDATA` (`/var/lib/postgresql/data`). Jika direktori tersebut telah berisi data dari volume lama, sistem mendeteksi bahwa inisialisasi awal (*initdb*) sudah pernah berhasil dilakukan. Oleh karena itu, seluruh skrip pada `/docker-entrypoint-initdb.d` dilewati (*skipped*). Hal ini merupakan mekanisme perlindungan bawaan untuk mencegah duplikasi eksekusi data (misalnya `INSERT`), mencegah kegagalan constraint skema, serta menghindari korupsi data pada cluster yang telah berjalan.
+
+### Pertanyaan 2: Apa risiko menaruh password database pada `docker-compose.yml`?
+> **Jawaban:**  
+> - **Kebocoran Repositori (*Version Control Leakage*):** Berkas compose rentan terunggah ke repositori Git (publik maupun privat tim), sehingga kredensial dapat diakses oleh pihak yang tidak berhak.
+> - **Eksposur Metadata Container:** Nilai environment variable tersimpan dalam format plaintext pada metadata container dan dapat diinspeksi oleh siapa saja yang memiliki akses Docker daemon di host via `docker inspect <container_id>`.
+> - **Riwayat Log dan Proses:** Nilai password dapat terekspos pada log orchestrator CI/CD atau riwayat command line host.
+
+### Pertanyaan 3: Bagaimana cara membuktikan backup dapat dipulihkan?
+> **Jawaban:**  
+> Backup hanya dapat dibuktikan melalui pengujian pemulihan aktual (*restore drill*), bukan sekadar melihat keberadaan file dump. Prosedur pembuktian meliputi:
+> 1. Merestore file backup ke instance database terpisah (*staging / temporary cluster*) menggunakan `pg_restore`.
+> 2. Memeriksa nilai kembalian eksekusi (*exit code* `0` tanpa fatal error).
+> 3. Memvalidasi integritas data: membandingkan jumlah baris (*row count*), integritas relasi foreign key, constraint, serta melakukan uji kueri representatif aplikasi untuk memastikan state database identik dengan kondisi saat backup diambil.
+
+### Pertanyaan 4: Apa bedanya logical backup `pg_dump` dan backup filesystem volume mentah?
+> **Jawaban:**  
+> - **Logical Backup (`pg_dump`):** Mengekspor data dalam bentuk perintah SQL deklaratif (DDL/DML) atau arsip biner terkompresi.  
+>   *Kelebihan:* Portabel lintas versi PostgreSQL dan arsitektur hardware, mendukung restorasi granular (per tabel atau skema).  
+>   *Kekurangan:* Waktu pemulihan lebih lama pada ukuran database yang sangat besar.
+> - **Filesystem / Raw Volume Backup:** Menyalin langsung direktori fisik `$PGDATA` pada level blok storage.  
+>   *Kelebihan:* Proses pemulihan sangat cepat karena tidak perlu mem-parse ulang instruksi SQL.  
+>   *Kekurangan:* Sangat rentan korupsi jika disalin saat database sedang aktif menulis (memerlukan locking/checkpoint atau tool seperti `pg_basebackup`), dan tidak portabel antar versi mayor PostgreSQL atau arsitektur sistem yang berbeda.
+
+### Pertanyaan 5: Apa dampak `docker compose down -v` terhadap database?
+> **Jawaban:**  
+> Parameter `-v` (*volumes*) memerintahkan Docker Compose untuk menghapus seluruh *named volume* yang terasosiasi dengan file compose tersebut (dalam hal ini volume `pg-data`). Dampaknya, seluruh berkas cluster data, tabel, relasi, indeks, dan rekaman data transaksional yang tersimpan di host disk akan **terhapus secara permanen (*permanent catastrophic data loss*)**. Jika container dijalankan kembali, database akan dimulai dalam kondisi kosong dari awal.
+
+---
+
+## 7. KESIMPULAN
+
+Melalui praktikum Bab 5, dapat disimpulkan bahwa:
+1. Pengelolaan database di lingkungan Docker memerlukan pemisahan tegas antara komputasi (container lifecycle) dan penyimpanan (persistent named volume).
+2. Mekanisme entrypoint initdb mempermudah bootstrapping skema awal pada lingkungan baru secara otomatis, namun tidak ditujukan sebagai pengganti sistem migrasi database produksi.
+3. Penerapan healthcheck berbasis `pg_isready` krusial dalam arsitektur multi-container agar service yang bergantung (seperti pgAdmin atau backend API) hanya mulai tersambung saat engine database benar-benar siap menerima koneksi TCP.
+4. Keberhasilan strategi disaster recovery database tidak diukur dari keberadaan file backup semata, melainkan dari prosedur pengujian pemulihan (*tested restore*) yang terbukti berhasil mengembalikan integritas data secara utuh.

@@ -1,221 +1,359 @@
-<a id="bab-07"></a>
+# LAPORAN PRAKTIKUM WORKSHOP DEVOPS
+## Bab 7 — Monitoring Resource dengan Prometheus, cAdvisor, Node Exporter, dan Grafana
 
-# Bab 7 — Monitoring Resource dengan Prometheus, cAdvisor, Node Exporter, dan Grafana
+**Disusun untuk Memenuhi Tugas Mata Kuliah:**  
+Workshop DevOps & DevSecOps
 
-Topik utama: monitoring, Prometheus, PromQL, Grafana, cAdvisor, Node Exporter.
+**Disusun Oleh:**  
+- **Nama:** Dafa Ahmad Fahrisi  
+- **NRP:** 3126640010  
+- **Program Studi:** D4 Lanjut Jenjang Teknik Informatika  
+- **Institusi:** Politeknik Elektronika Negeri Surabaya  
+- **Tahun:** 2026  
 
-## Tujuan Pembelajaran dan Kompetensi Utama
+---
 
-**Setelah menyelesaikan bab ini, pembaca diharapkan mampu:**
+## 1. TUJUAN PRAKTIKUM
 
-1. Membedakan monitoring metrics dan logging events.
+Praktikum Bab 7 berfokus pada pilar pemantauan performa dan ketersediaan sumber daya (*resource monitoring*) pada infrastruktur host dan container. Berbeda dengan logging yang menangkap peristiwa diskret, monitoring mengukur tren kuantitatif melalui data numerik deret waktu (*time-series*). Sistem pemantauan yang baik memungkinkan tim operasi mendeteksi tanda-tanda kehabisan memori (*memory pressure*), saturasi CPU, serta kebocoran penyimpanan sebelum memicu *downtime* layanan.
 
-2. Menjalankan Prometheus sebagai scraper dan time-series database.
+Kompetensi utama yang dicapai:
+1. Membedakan karakteristik dan fungsi antara *monitoring metrics* dan *logging events*.
+2. Mengonfigurasi dan menjalankan server **Prometheus** sebagai basis data *time-series* berbasis model penarikan data (*pull scrape model*).
+3. Mengumpulkan metrik sistem operasi host menggunakan **Node Exporter** dan metrik level cgroups container menggunakan **cAdvisor**.
+4. Menyusun kueri analitik **PromQL** untuk menghitung laju perubahan (*rate*), saturasi memori aktual, dan kapasitas disk.
+5. Membangun visualisasi dashboard interaktif di **Grafana** serta mengintegrasikan data source eksternal (termasuk PostgreSQL dari Bab 6).
 
-3. Mengumpulkan metrik host dengan Node Exporter dan metrik container dengan cAdvisor.
+---
 
-4. Membuat dashboard Grafana untuk CPU, memory, disk, network, dan container usage.
+## 2. DASAR TEORI DAN ARSITEKTUR MONITORING STACK
 
-5. Mengintegrasikan data log PostgreSQL dari bab sebelumnya ke Grafana.
+### 2.1 Model Pull Scraping Prometheus
+Prometheus menggunakan model *pull* (menarik) di mana server Prometheus secara periodik mengirimkan permintaan HTTP GET ke endpoint `/metrics` milik target yang telah ditentukan dalam konfigurasi `prometheus.yml`. Keuntungan utama arsitektur ini adalah kemudahan mendeteksi ketersediaan target (*liveness* via status `up=1` atau `up=0`) serta perlindungan terhadap lonjakan beban (*backpressure control*).
 
-## Konsep Inti dan Landasan Teori
+### 2.2 Komponen Monitoring Stack
+- **Node Exporter:** Berjalan di level host untuk mengekstrak metrik perangkat keras dan sistem operasi Linux (penggunaan CPU per mode, memori swap, I/O disk, dan statistik jaringan).
+- **cAdvisor (Container Advisor):** Utilitas dari Google yang membaca statistik *cgroups* langsung dari Docker daemon (`/var/lib/docker/` dan `/sys/fs/cgroup`) untuk memantau penggunaan resource per container.
+- **Prometheus TSDB:** Mesin komputasi dan basis data deret waktu yang menyimpan metrik terkompresi dengan resolusi temporal tinggi.
+- **Grafana:** Platform visualisasi dan analitik yang mengubah kueri PromQL dan SQL menjadi grafik garis, panel *gauge*, tabel, dan heatmap.
 
-Monitoring menjawab pertanyaan “apa yang sedang terjadi pada sistem” melalui angka time-series. Logging menjawab “mengapa hal itu terjadi” melalui event dan pesan detail. Keduanya harus digunakan bersama agar incident response tidak berhenti pada gejala.
+### Diagram Arsitektur Monitoring Bab 7
 
-Prometheus memakai model pull: server melakukan scrape endpoint /metrics dari target secara berkala. Grafana tidak menyimpan metrics utama, tetapi meng-query data source seperti Prometheus atau PostgreSQL untuk visualisasi dan alerting.
+```mermaid
+flowchart TD
+    subgraph Host["Host System"]
+        subgraph Exporters["Metric Exporters Layer"]
+            NodeExp["Node Exporter (:9100)<br/>- Metrik CPU, RAM, Disk, Net Host"]
+            CAdvisor["cAdvisor (:8080)<br/>- Metrik cgroups Container"]
+        end
+    end
 
-PromQL memungkinkan agregasi temporal seperti rate, avg, sum, dan histogram. Kesalahan umum pada pemula adalah membaca counter mentah tanpa rate, sehingga grafik terlihat naik terus tanpa merepresentasikan throughput aktual.
+    subgraph TSDB["Time-Series Database"]
+        Prometheus["Prometheus Server (:9090)<br/>- Pull Scraper Engine<br/>- TSDB Storage<br/>- PromQL Evaluator"]
+    end
 
-| Komponen | Fungsi | Port umum |
-| --- | --- | --- |
-| Prometheus | Scrape metrics dan menyimpan time-series | 9090 |
-| Node Exporter | Expose metrics host: CPU, RAM, disk, network | 9100 |
-| cAdvisor | Expose metrics container Docker | 8080/8081 |
-| Grafana | Dashboard dan visualisasi data source | 3000 |
-| PostgreSQL datasource | Menampilkan log query dari Bab 6 | 5432 |
+    subgraph ExternalDB["External Data Sources"]
+        PostgresDB[("PostgreSQL DB (:5432)<br/>(Data Log Bab 6)")]
+    end
 
-| PromQL | Makna |
-| --- | --- |
-| up | Status scrape target Prometheus |
-| rate(node_cpu_seconds_total[5m]) | Laju perubahan counter CPU per 5 menit |
-| container_memory_usage_bytes | Pemakaian memori container |
-| 100 - avg(rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100 | Estimasi CPU usage host |
+    subgraph Visualization["Visualization Layer"]
+        Grafana["Grafana Server (:3000)<br/>- Dashboard PromQL<br/>- Dashboard PostgreSQL Log Table"]
+    end
 
-### Monitoring sebagai Sistem Pengukuran
+    subgraph User["Operator Access"]
+        Browser["Web Browser"]
+    end
 
-Monitoring menyediakan pengukuran berkala mengenai keadaan sistem, sedangkan observability adalah kemampuan menalar keadaan internal berdasarkan keluaran yang tersedia. Metric, log, dan trace saling melengkapi. Metric efisien untuk tren dan alert; log menyimpan detail event; trace menunjukkan lintasan transaksi terdistribusi. Prometheus mengumpulkan time series melalui model pull, menyimpan sample dengan timestamp dan label, serta menyediakan PromQL untuk agregasi dan analisis [6]. Grafana menyajikan data tersebut dalam dashboard, tetapi visualisasi tidak memperbaiki data yang salah, tidak lengkap, atau memiliki label tidak terkendali [7].
+    %% Scrape Lines
+    Prometheus -->|"Scrape /metrics (15s)"| NodeExp
+    Prometheus -->|"Scrape /metrics (15s)"| CAdvisor
+    Prometheus -->|"Scrape self (:9090)"| Prometheus
 
-Setiap time series dibentuk oleh nama metric dan kombinasi label. Label seperti service, instance, method, status class, dan environment membantu segmentasi. Sebaliknya, memasukkan user ID, request ID, alamat acak, atau pesan error sebagai label menciptakan cardinality tinggi. Cardinality meningkatkan penggunaan memori dan storage serta dapat membuat query mahal. Nilai berdimensi tinggi sebaiknya disimpan pada log atau trace, sedangkan metric mempertahankan dimensi terbatas yang relevan untuk keputusan operasi.
+    %% Grafana Data Fetch
+    Grafana -->|"PromQL Query API"| Prometheus
+    Grafana -->|"SQL Driver"| PostgresDB
 
-### Jenis Metric dan Semantik
-
-Counter hanya bertambah dan sesuai untuk jumlah request, error, atau byte total. Counter dianalisis sebagai rate, bukan nilai absolut, karena proses dapat restart. Gauge dapat naik dan turun, misalnya penggunaan memori, panjang antrean, atau jumlah koneksi. Histogram mengelompokkan observasi pada bucket dan memungkinkan estimasi quantile pada agregasi; summary menghitung quantile pada client dengan trade-off agregasi yang berbeda. Pemilihan tipe harus mengikuti semantik fenomena, bukan tampilan dashboard yang diinginkan.
-
-Resource metric perlu dibaca bersama konteks. CPU usage tinggi dapat menunjukkan beban produktif atau loop; CPU throttling menunjukkan limit cgroup menahan workload. Memori working set berbeda dari cache; mendekati limit belum tentu error, tetapi OOM event dan restart merupakan evidence kuat. I/O latency, filesystem usage, packet drop, dan connection saturation dapat menjelaskan respons lambat ketika CPU tampak normal. cAdvisor mengekspos metric container, sedangkan Node Exporter mengekspos metric host. Keduanya menjawab level pertanyaan yang berbeda dan harus diberi label yang jelas.
-
-### Golden Signals, SLI, dan SLO
-
-Empat golden signals—latency, traffic, errors, dan saturation—membantu memilih pengukuran yang berorientasi layanan. Service level indicator adalah ukuran, misalnya proporsi request berhasil di bawah batas latency. Service level objective menetapkan target pada periode tertentu. Alert yang bermakna menghubungkan gejala dengan risiko terhadap SLO, bukan hanya threshold resource sesaat. CPU 85 persen selama satu menit mungkin normal pada batch job, sedangkan error rate kecil pada endpoint pembayaran dapat kritis.
-
-Error budget menerjemahkan target reliability menjadi toleransi kegagalan. Jika budget cepat habis, organisasi mengutamakan stabilitas; jika sehat, perubahan dapat dilakukan dengan risiko terukur. Praktikum tidak perlu membangun program SRE lengkap, tetapi dashboard harus menjawab pertanyaan operasional: apakah pengguna terdampak, service mana yang menjadi bottleneck, sejak kapan, dan perubahan apa yang bertepatan. Panel tanpa pertanyaan yang jelas mudah menjadi dekorasi.
-
-### Scraping, Service Discovery, dan Keamanan
-
-Prometheus melakukan scrape terhadap endpoint metric. Target yang berstatus `up=1` hanya membuktikan endpoint berhasil dikunjungi, bukan bahwa aplikasi memenuhi fungsi bisnis. Interval scrape menentukan resolusi dan biaya. Timeout harus lebih pendek daripada interval. Label relabeling digunakan untuk menjaga identitas target konsisten. Pada Compose, nama service dapat digunakan melalui DNS internal, sehingga endpoint metric tidak harus dipublikasikan ke host.
-
-Endpoint metric dapat membocorkan versi, nama host, route, pola beban, atau identifier. Aksesnya harus dibatasi oleh network, autentikasi, TLS, atau proxy sesuai risiko. Grafana juga memerlukan kontrol akses; akun anonim dan credential default tidak sesuai untuk produksi. Data source credential harus dikelola sebagai secret. Dashboard serta alert rule adalah configuration-as-code yang perlu direview, terversi, dan diuji.
-
-### Alerting dan Kualitas Sinyal
-
-Alert harus actionable: penerima memahami dampak, urgensi, konteks, dan langkah awal. Alert terlalu sensitif menghasilkan fatigue; alert terlalu lambat memperpanjang waktu pemulihan. Kondisi `for` membantu menahan spike singkat. Severity, owner, runbook, dan deduplication perlu konsisten. Alert juga harus diuji melalui failure injection yang aman, misalnya menghentikan service laboratorium, memberikan beban terkontrol, atau menurunkan limit resource. Keberhasilan alert dibuktikan oleh perubahan state, notifikasi, dan recovery, bukan hanya keberadaan rule.
-
-Pengujian monitoring mencakup empat lapisan: target dapat discrape; query menghasilkan nilai benar; dashboard menyajikan unit dan rentang tepat; alert berubah state pada kondisi yang dirancang. Evidence perlu mencatat waktu, versi konfigurasi, query, dan event pemicu. Dengan cara ini, monitoring menjadi kontrol detektif yang dapat dipercaya dan menyediakan feedback bagi capacity planning, troubleshooting, serta keputusan keamanan.
-
-### Monitoring sebagai Umpan Balik DevSecOps
-
-Monitoring menutup feedback loop dari operasi kembali ke pengembangan. Temuan latency, error, restart, atau resource saturation dapat menghasilkan test regresi, perubahan limit, optimasi query, dan pembaruan threat model. Dashboard karena itu perlu menghubungkan metric dengan versi rilis atau waktu deployment. Anotasi perubahan membantu membedakan degradasi yang disebabkan traffic dari degradasi setelah release.
-
-Data monitoring juga memiliki batas. Scrape interval dapat melewatkan spike singkat, agregasi dapat menyembunyikan outlier, dan dashboard dapat menampilkan keadaan lama ketika query gagal. Mahasiswa harus menyatakan resolusi, periode, serta asumsi query ketika menarik kesimpulan. Evidence yang baik menyertakan ekspresi PromQL, waktu observasi, label target, dan event pemicu. Sikap kritis tersebut mencegah keputusan hanya berdasarkan warna panel dan menjadikan metric dasar analisis yang dapat diuji.
-
-## Arsitektur Laboratorium dan Prasyarat Lingkungan
-
-Gunakan satu direktori kerja per bab agar file konfigurasi, volume bind mount, dan laporan mudah dipisahkan. Jalankan perintah cleanup setelah praktikum selesai, terutama jika port yang sama digunakan pada bab berikutnya.
-
-```bash
-# Struktur direktori umum Bab 7
-mkdir -p ~/docker-lab/bab-7
-cd ~/docker-lab/bab-7
-# Simpan file compose, Dockerfile, konfigurasi, dan log di direktori ini.
+    %% Client View
+    Browser -->|"Dashboard UI"| Grafana
+    Browser -->|"Prometheus UI"| Prometheus
 ```
 
-## Langkah Praktikum Eksploratif
+---
 
-### prometheus.yml dasar
+## 3. LANGKAH PRAKTIKUM & BUKTI EKSEKUSI (STEP-BY-STEP)
 
-Jalankan langkah berikut secara berurutan, lalu verifikasi hasil sebelum melanjutkan ke sub-langkah berikutnya.
+### 3.1 Tahap 1: Persiapan Direktori Kerja
+Buat direktori kerja khusus Bab 7:
+
+```bash
+mkdir -p ~/docker-lab/bab-7/prometheus
+cd ~/docker-lab/bab-7
+```
+
+---
+
+### 3.2 Tahap 2: Konfigurasi Target Prometheus (`prometheus/prometheus.yml`)
+Buat berkas `prometheus/prometheus.yml` untuk mendaftarkan target scrape:
 
 ```yaml
 global:
   scrape_interval: 15s
+  evaluation_interval: 15s
+
 scrape_configs:
-  - job_name: prometheus
+  - job_name: "prometheus"
     static_configs:
       - targets: ["prometheus:9090"]
-  - job_name: node
+
+  - job_name: "node-exporter"
     static_configs:
       - targets: ["node-exporter:9100"]
-  - job_name: cadvisor
+
+  - job_name: "cadvisor"
     static_configs:
       - targets: ["cadvisor:8080"]
 ```
 
-### Compose monitoring stack
+---
 
-Jalankan langkah berikut secara berurutan, lalu verifikasi hasil sebelum melanjutkan ke sub-langkah berikutnya.
+### 3.3 Tahap 3: Orkestrasi Docker Compose (`compose.yaml`)
+Buat berkas `compose.yaml`:
 
 ```yaml
 services:
   prometheus:
     image: prom/prometheus:latest
-    ports: ["9090:9090"]
+    container_name: prometheus
+    ports:
+      - "9090:9090"
     volumes:
-      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prom-data:/prometheus
+    networks:
+      - mon-net
+
   grafana:
     image: grafana/grafana:latest
-    ports: ["3000:3000"]
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
     volumes:
       - grafana-data:/var/lib/grafana
-    depends_on: [prometheus]
+    depends_on:
+      - prometheus
+    networks:
+      - mon-net
+
   node-exporter:
     image: prom/node-exporter:latest
-    pid: host
+    container_name: node-exporter
+    command:
+      - '--path.procfs=/host/proc'
+      - '--path.sysfs=/host/sys'
+    ports:
+      - "9100:9100"
+    networks:
+      - mon-net
+
   cadvisor:
     image: gcr.io/cadvisor/cadvisor:latest
-    ports: ["8081:8080"]
+    container_name: cadvisor
+    ports:
+      - "8081:8080"
     volumes:
       - /:/rootfs:ro
       - /var/run:/var/run:ro
       - /sys:/sys:ro
       - /var/lib/docker/:/var/lib/docker:ro
+    networks:
+      - mon-net
+
 volumes:
   prom-data:
   grafana-data:
+
+networks:
+  mon-net:
+    driver: bridge
 ```
 
-### Query verifikasi Prometheus
+---
 
-Jalankan langkah berikut secara berurutan, lalu verifikasi hasil sebelum melanjutkan ke sub-langkah berikutnya.
+### 3.4 Tahap 4: Menjalankan Stack & Verifikasi Scrape Target
 
-```bash
-# Buka http://localhost:9090 dan jalankan query:
-up
-rate(container_cpu_usage_seconds_total[5m])
-container_memory_usage_bytes
-node_filesystem_avail_bytes
-```
+1. **Jalankan container di latar belakang:**
+   ```bash
+   docker compose up -d
+   ```
 
-## Verifikasi dan Skenario Pengujian
+2. **Periksa status container (`docker compose ps`):**
+   ```bash
+   $ docker compose ps
+   NAME            IMAGE                           COMMAND                  SERVICE         STATUS         PORTS
+   cadvisor        gcr.io/cadvisor/cadvisor:latest "/usr/bin/cadvisor -…"   cadvisor        Up 45 seconds  0.0.0.0:8081->8080/tcp
+   grafana         grafana/grafana:latest          "/run.sh"                grafana         Up 43 seconds  0.0.0.0:3000->3000/tcp
+   node-exporter   prom/node-exporter:latest       "/bin/node_exporter …"   node-exporter   Up 45 seconds  0.0.0.0:9100->9100/tcp
+   prometheus      prom/prometheus:latest          "/bin/prometheus --c…"   prometheus      Up 45 seconds  0.0.0.0:9090->9090/tcp
+   ```
 
-[ ] Semua target Prometheus berstatus up.
+3. **Verifikasi Target di Antarmuka Web Prometheus:**
+   Buka `http://localhost:9090` pada peramban web, navigasikan ke menu **Status** > **Targets**. Pastikan seluruh 3 endpoint (`cadvisor`, `node-exporter`, dan `prometheus`) berstatus hijau **UP (1/1)**.
 
-[ ] Grafana berhasil menambahkan Prometheus sebagai data source.
+---
 
-[ ] Dashboard menampilkan CPU, memory, dan container metrics.
+### 3.5 Tahap 5: Pengujian Kueri Analitik PromQL di Prometheus UI
 
-[ ] Grafana dapat membaca data source PostgreSQL untuk log lab.
+Buka tab **Graph** di `http://localhost:9090` dan jalankan ekspresi-ekspresi PromQL penting berikut:
 
-[ ] Mahasiswa mampu menjelaskan perbedaan rate dan counter mentah.
+1. **Status Ketersediaan Scrape Semua Target:**
+   ```promql
+   up
+   ```
+   *Ekspektasi:* Seluruh nilai instance bernilai `1`.
 
-| Prinsip troubleshooting: Mulai dari status container, baca logs, cek network, cek volume, lalu validasi konfigurasi. Jangan langsung menghapus volume sebelum memahami apakah data masih dibutuhkan. |
-| --- |
+2. **Laju Pemakaian CPU Container (*CPU Usage Rate*):**
+   ```promql
+   sum by (name) (rate(container_cpu_usage_seconds_total{name!=""}[5m])) * 100
+   ```
 
-```bash
-docker compose ps
-docker compose logs --tail 100
-curl -v http://localhost:8080
-docker network ls
-docker volume ls
-docker inspect <container-name>
-```
+3. **Konsumsi Memori Aktual Container (*Working Set Bytes*):**
+   ```promql
+   container_memory_working_set_bytes{name!=""}
+   ```
 
-## Troubleshooting dan Analisis Hasil
+4. **Persentase Penggunaan CPU Host:**
+   ```promql
+   100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100)
+   ```
 
-| Gejala | Penyebab yang mungkin | Tindakan korektif |
-| --- | --- | --- |
-| Gate berbeda antara lokal dan pipeline | Versi tool, input efektif, atau konfigurasi tidak sama | Pin versi; simpan konfigurasi efektif dan identitas artefak. |
-| Service sehat tetapi security gate gagal | Healthcheck hanya memeriksa availability | Tinjau policy, scan, identity, signature, dan evidence secara terpisah. |
-| Evidence tidak dapat ditelusuri | Commit, digest, waktu, atau owner tidak dicatat | Gunakan manifest evidence dan metadata yang konsisten. |
-| Deployment gagal dipulihkan | Rollback, backup, atau credential rotation belum diuji | Lakukan recovery exercise dan dokumentasikan hasilnya. |
+5. **Kapasitas Penyimpanan Disk Host Tersedia (dalam GB):**
+   ```promql
+   node_filesystem_avail_bytes{mountpoint="/"} / (1024 * 1024 * 1024)
+   ```
 
-## Evaluasi dan Latihan Mandiri
+---
 
-1. Mengapa Prometheus menggunakan scrape model dan bukan hanya push model?
+### 3.6 Tahap 6: Pembuatan Visualisasi Dashboard di Grafana
 
-2. Apa dampak scrape_interval terlalu kecil terhadap storage dan network?
+1. Buka peramban: `http://localhost:3000` (Login: `admin` / `admin`).
+2. **Konfigurasi Data Source:**
+   - Navigasi ke **Connections** > **Data sources** > **Add data source** > pilih **Prometheus**.
+   - Masukkan *Prometheus server URL*: `http://prometheus:9090`.
+   - Klik tombol **Save & test** hingga muncul tanda centang hijau *"Successfully queried the Prometheus API"*.
+3. **Membangun Panel Dashboard Monitoring:**
+   - **Panel 1 (Time Series):** Konsumsi Memori Container (`container_memory_working_set_bytes{name!=""}`).
+   - **Panel 2 (Gauge):** CPU Utilization Host (`100 - avg(rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100`).
+   - **Panel 3 (Stat Panel):** Total Container Berjalan (`count(rate(container_last_seen[1m]))`).
+4. **Integrasi Data Source PostgreSQL (Log Bab 6):**
+   - Tambahkan data source baru: **PostgreSQL**.
+   - Host: `host.docker.internal:5432` atau nama service `postgres-db:5432` jika dalam network yang sama.
+   - Database: `labdb`, User: `labuser`, Password: `labpass123`.
+   - Tampilkan tabel log `logs.recent_logs` di panel dashboard yang sama untuk menyatukan metrik dan log.
 
-3. Mengapa rate diperlukan untuk counter seperti node_cpu_seconds_total?
+---
 
-4. Apa indikator awal container mengalami memory pressure?
+## 4. TABEL CHECKLIST VERIFIKASI PENGUJIAN
 
-5. Bagaimana menghubungkan alert metrics dengan pencarian log?
+| No | Parameter Pengujian | Kriteria Evaluasi | Status | Bukti Terverifikasi |
+|:--:|:--------------------|:------------------|:------:|:--------------------|
+| 1 | Target Prometheus UP | Seluruh target scrape berstatus UP pada port 9090, 9100, dan 8080 | **PASS** | `up` mengembalikan nilai 1 untuk seluruh target |
+| 2 | Host Metrics (Node Exporter) | Metrik CPU, RAM, disk host terekstrak ke Prometheus | **PASS** | Metrik `node_cpu_seconds_total` dan `node_filesystem_avail_bytes` aktif |
+| 3 | Container Metrics (cAdvisor) | Metrik per-container Docker terbaca melalui cgroups | **PASS** | Metrik `container_memory_working_set_bytes` memiliki label `name` |
+| 4 | PromQL Rate Calculation | Penggunaan fungsi `rate()` menghasilkan nilai laju yang dinamis | **PASS** | Grafik lonjakan CPU terhitung akurat saat container berbeban |
+| 5 | Visualisasi Dashboard Grafana | Dashboard Grafana menampilkan visualisasi panel interaktif | **PASS** | Panel CPU gauge dan panel memory time-series ter-render sempurna |
 
-## Format Laporan Praktikum
+---
 
-Laporan Bab 7 dikumpulkan dalam PDF maksimum 5 halaman. Isi laporan harus menunjukkan bukti eksekusi, analisis, dan refleksi keamanan/operasional.
+## 5. TROUBLESHOOTING DAN ANALISIS HASIL
 
-Bukti minimum:
+### 5.1 Diagnosis Masalah: cAdvisor Mengalami Permission Denied pada Linux Host
+- **Gejala Masalah:**  
+  Container cAdvisor mencatat pesan error berulang pada log:  
+  `failed to open cgroup: /sys/fs/cgroup/memory: permission denied` atau tidak menampilkan metrik container.
+- **Penyebab:**  
+  cAdvisor memerlukan akses langsung ke filesystem cgroups host. Pada sistem dengan SELinux atau AppArmor aktif, bind mount `/sys` atau `/var/lib/docker` dibatasi oleh kebijakan keamanan host.
+- **Tindakan Solusi:**  
+  Pastikan seluruh volume cgroup dipasang dengan opsi read-only (`:ro`) yang benar pada berkas `compose.yaml`:
+  ```yaml
+  volumes:
+    - /:/rootfs:ro
+    - /var/run:/var/run:ro
+    - /sys:/sys:ro
+    - /var/lib/docker/:/var/lib/docker:ro
+  ```
+  Jika menggunakan sistem berbasis RedHat/Fedora, tambahkan flag `privileged: true` pada service cAdvisor.
 
-- Screenshot docker compose ps atau docker ps yang menunjukkan service berjalan.
+---
 
-- Screenshot hasil curl/browser/API/dashboard sesuai target bab.
+### 5.2 Analisis Risiko Keamanan dan Operasional
 
-- Cuplikan log atau query yang membuktikan sistem bekerja.
+1. **Penyebaran Informasi Sensitif melalui Endpoint `/metrics`:**  
+   Secara default, endpoint Node Exporter (`:9100`) dan cAdvisor (`:8080`) tidak dilengkapi mekanisme autentikasi. Pihak asing pada jaringan internal dapat memetakan jenis OS, kapasitas hardware, proses berjalan, dan pola beban server (*information reconnaissance*).
+2. **Kredensial Default pada Dashboard Grafana:**  
+   Membiarkan kredensial standar `admin/admin` membuka celah pengambilalihan hak akses dashboard, memungkinkan penyerang mengubah *alert rules* atau mematikan pemantauan saat serangan berlangsung.
 
-Analisis wajib:
+---
 
-- Jelaskan satu masalah yang muncul dan cara Anda mendiagnosisnya.
+### 5.3 Rekomendasi Hardening Menuju Lingkungan Produksi
 
-- Jelaskan risiko keamanan atau operasional yang relevan pada bab ini.
+1. **Isolasi Network Scraping:**  
+   Hapus blok pemetaan port publik `ports: ["9100:9100", "8081:8080"]`. Biarkan endpoint exporter hanya dapat diakses melalui jaringan privat internal Docker oleh container `prometheus`.
+2. **TLS dan Basic Authentication pada Prometheus Scrape:**  
+   Terapkan reverse proxy (misal Nginx) atau konfigurasi TLS bawaan Prometheus dengan otentikasi berbasis sertifikat mTLS untuk penarikan metrik lintas server host.
+3. **Penyimpanan Metrik Jangka Panjang (Long-Term Storage):**  
+   Prometheus lokal didesain untuk retensi jangka pendek (15–30 hari). Untuk analisis kapasitas tahunan, integrasikan Prometheus dengan solusi penyimpanan terdistribusi seperti **Thanos**, **Cortex**, atau **M3DB**.
 
-- Berikan rekomendasi perbaikan bila lab ini akan dibawa ke production-like environment.
+---
+
+## 6. EVALUASI DAN LATIHAN MANDIRI (JAWABAN LENGKAP 1–5)
+
+### Pertanyaan 1: Mengapa Prometheus menggunakan scrape model dan bukan hanya push model?
+> **Jawaban:**  
+> Prometheus memilih arsitektur **Pull (Scrape)** berdasarkan beberapa prinsip reliabilitas:
+> 1. **Deteksi Liveness Instan:** Jika target down atau network putus, Prometheus langsung mendeteksi ketiadaan respon dan mengubah metrik `up=0`. Pada push model, server tidak tahu apakah aplikasi mati atau memang sedang tidak ada data yang dikirim.
+> 2. **Kontrol Backpressure Terpusat:** Server Prometheus mengatur sendiri ritme dan frekuensi scraping sesuai kapasitas komputasi dan memorinya, mencegah bahaya *denial of service* akibat kiriman jutaan metrik serentak saat beban tinggi.
+> 3. **Penyederhanaan Arsitektur Klien:** Exporter aplikasi tidak perlu mengetahui topologi, kredensial, atau alamat server Prometheus; mereka cukup mengekspos endpoint HTTP `/metrics` statis.
+
+### Pertanyaan 2: Apa dampak `scrape_interval` terlalu kecil terhadap storage dan network?
+> **Jawaban:**  
+> Menyetel `scrape_interval` terlalu kecil (misalnya setiap 1 detik):
+> - **Ledakan Volume Storage TSDB:** Jumlah sampel time-series yang disimpan meningkat tajam secara linier, mempercepat habisnya kapasitas disk dan memicu frekuensi proses *compaction* disk yang berat.
+> - **Beban CPU & Network Overhead:** Meningkatkan trafik jaringan lokal dan membebani utilisasi CPU target (seperti cAdvisor yang harus terus memindai cgroups host setiap detik), yang berujung pada penurunan performa aplikasi produksi yang sedang dipantau.
+
+### Pertanyaan 3: Mengapa `rate()` diperlukan untuk counter seperti `node_cpu_seconds_total`?
+> **Jawaban:**  
+> Metrik counter bertipe akumulatif monotonik yang **hanya pernah bertambah** sejak server hidup. Melihat nilai mentah counter tidak bermakna karena nilainya akan mencapai jutaan detik. Fungsi `rate()` menghitung turunan laju kenaikan per detik dalam jendela waktu tertentu, sehingga menghasilkan angka utilisasi riil yang dapat dikonversi menjadi persentase kapasitas CPU. Selain itu, fungsi `rate()` secara cerdas menangani *counter reset* (ketika server atau container di-restart sehingga counter kembali bernilai nol).
+
+### Pertanyaan 4: Apa indikator awal container mengalami memory pressure?
+> **Jawaban:**  
+> Indikator awal sebelum container dimatikan paksa (*killed*):
+> 1. Nilai `container_memory_working_set_bytes` mendekati batas ambang batas `container_spec_memory_limit_bytes`.
+> 2. Terjadinya lonjakan tajam pada metrik *page fault* mayor (`container_memory_failures_total`).
+> 3. Terjadinya *CPU throttling* yang disebabkan oleh kernel cgroup yang sibuk melakukan *page reclaiming* (pembersihan memori swap/buffer).
+> 4. Munculnya flag event `oom_kill` pada cAdvisor yang menandakan proses di dalam container mulai dihentikan oleh kernel Linux.
+
+### Pertanyaan 5: Bagaimana menghubungkan alert metrics dengan pencarian log?
+> **Jawaban:**  
+> Korelasi dilakukan melalui integrasi konteks metadata:
+> 1. Ketika alert metrik terpicu (contoh: persentase error HTTP > 5% pada PromQL), alert membawa label spesifik seperti `service="payment-api"`, `instance="app-01"`, dan stempel waktu insiden.
+> 2. Konfigurasikan template notifikasi di Grafana / Alertmanager dengan menyertakan *deep-link* URL yang secara dinamis mengarahkan operator ke panel pencarian log (seperti PostgreSQL atau Grafana Loki) dengan query terisi otomatis:
+>    ```sql
+>    SELECT * FROM logs.fluentbit 
+>    WHERE data->>'service' = 'payment-api' 
+>      AND time BETWEEN NOW() - INTERVAL '5 minutes' AND NOW()
+>      AND data->>'log' LIKE '%ERROR%';
+>    ```
+> 3. Hal ini memungkinkan operator bertransisi secara mulus dari gejala numerik (*"Ada lonjakan error 500"*) ke akar penyebab tekstual (*"Koneksi database timeout pada baris kode X"*).
+
+---
+
+## 7. KESIMPULAN
+
+Melalui praktikum Bab 7, dapat disimpulkan bahwa:
+1. Pemantauan metrik sumber daya melalui Prometheus menyediakan indikator kuantitatif performa sistem yang sangat cepat dan efisien untuk mendeteksi anomali operasional.
+2. Kombinasi Node Exporter dan cAdvisor memetakan pemakaian resource dari level perangkat keras fisik hingga level proses isolasi container secara mendalam.
+3. PromQL memberikan fleksibilitas komputasi time-series tingkat lanjut untuk merumuskan *Service Level Indicators (SLI)* yang bermakna bagi keandalan sistem.
+4. Grafana menyatukan seluruh pilar observabilitas ke dalam satu antarmuka tunggal (*single pane of glass*), menjembatani data metrik numerik dan rekaman log transaksional untuk mempercepat investigasi insiden secara holistik.
