@@ -11,7 +11,7 @@ Materi praktikum bersumber dari buku ajar **"Buku Tutorial DevSecOps Praktis Ber
 | --- | --- |
 | Nama mata kuliah | DevOps |
 | Bobot | 3 SKS (T = 1, P = 2) — *asumsi, sesuaikan dengan kurikulum prodi* |
-| Semester | 6 — *asumsi, sesuaikan* |
+| Semester | 7LJ — *asumsi, sesuaikan* |
 | Rumpun | Keilmuan Inti (Rekayasa Perangkat Lunak) — *asumsi, sesuaikan* |
 | Struktur | 16 minggu; UTS pada Minggu 8; UAS pada Minggu 16 |
 
