@@ -1,98 +1,178 @@
-## BAB 06 – STUDI KASUS PMB
+# LAPORAN PRAKTIKUM WORKSHOP DEVOPS
+## Bab 6 (Studi Kasus PMB) — Centralized Logging, Investigasi Insiden, dan Resiliensi Pipeline dengan Fluent Bit dan PostgreSQL
 
-### Arsitektur Sistem PMB
+**Disusun untuk Memenuhi Tugas Mata Kuliah:**  
+Workshop DevOps & DevSecOps
 
-Sistem laboratorium ini mengimplementasikan alur pendaftaran mahasiswa baru (PMB) yang terdiri atas enam layanan utama yang saling terhubung melalui jaringan Docker Bridge internal:
+**Disusun Oleh:**  
+- **Nama:** Dafa Ahmad Fahrisi  
+- **NRP:** 3126640010  
+- **Program Studi:** D4 Lanjut Jenjang Teknik Informatika  
+- **Institusi:** Politeknik Elektronika Negeri Surabaya  
+- **Tahun:** 2026  
 
-| **Kontainer** | **Kategori** | **Akses Host** | **Fungsi dan Tanggung Jawab** |
-| --- | --- | --- | --- |
-| registration-api | Web Portal & API | 127.0.0.1:8080 | Antarmuka web Flask/Gunicorn, manajemen sesi pengguna, CSRF protection, dan penyematan header X-Request-ID. |
-| auth-service | Authentication Service | Internal (Terisolasi) | Layanan autentikasi internal menggunakan hashing PBKDF2-HMAC-SHA256. Menghasilkan event audit login tanpa membocorkan password. |
-| verification-worker | Background Worker | Internal (Terisolasi) | Pemroses verifikasi berkas pendaftaran secara asinkron. Memiliki controllable failure switch untuk simulasi insiden timeout. |
-| app-db | Transactional DB | Internal (Terisolasi) | PostgreSQL 16 khusus data transaksi pendaftaran (registrations) dan tabel kontrol laboratorium (lab\_control). |
-| fluent-bit | Log Collector & Router | 127.0.0.1:2020, :24224 | Mengumpulkan log via Docker Fluentd logging driver, menampung buffer di disk lokal, dan merutekan log ke log-db. |
-| log-db | Centralized Log Storage | Internal (Terisolasi) | PostgreSQL 16 khusus analitik log terpusat. Menyimpan data tag, time, dan data JSONB dengan indeks GIN. |
+---
+
+## 1. RINGKASAN EKSEKUTIF & TUJUAN PRAKTIKUM
+
+Portal Penerimaan Mahasiswa Baru (**PMB DevSecOps Lab**) menerima keluhan operasional bahwa transaksi pendaftaran berhenti pada status `PROCESSING` dan tidak kunjung selesai, sementara seluruh container Docker berada pada status `Up`. Kondisi ini membuktikan bahwa status kesehatan container di level proses (`PID 1`) tidak otomatis mencerminkan kesehatan fungsi bisnis aplikasi.
+
+Praktikum Studi Kasus PMB Bab 6 bertujuan untuk:
+1. Membedakan peran database transaksi (`app-db`) dan backend *centralized logging* (`log-db`).
+2. Menghasilkan *structured log* dalam format JSON tanpa membocorkan data pribadi (*PII*) maupun kredensial (*secret*).
+3. Mengorelasikan event lintas layanan (*cross-service tracing*) menggunakan pengenal unik `X-Request-ID` (`REQ-<hex32>`).
+4. Merekonstruksi kronologi insiden secara forensik menggunakan kueri SQL pada tipe data `JSONB` di `log-db`.
+5. Menguji mekanisme *retry*, *timeout*, *filesystem buffering*, pemulihan (*recovery*), serta risiko duplikasi/kehilangan log pada kondisi kegagalan backend.
+6. Mengumpulkan *auditable evidence* tanpa menyertakan berkas rahasia (`.env`).
+
+---
+
+## 2. ARSITEKTUR SISTEM PMB & PIPELINE CENTRALIZED LOGGING
+
+Sistem laboratorium mengimplementasikan alur pendaftaran mahasiswa baru yang terdiri atas enam layanan utama yang terisolasi dalam jaringan Docker Bridge (`app-net` dan `logging-net`):
+
+| **Kontainer / Service** | **Image / Stack** | **Akses Host** | **Fungsi dan Tanggung Jawab** |
+| :--- | :--- | :--- | :--- |
+| `registration-api` | Flask 3.1.3 / Gunicorn | `127.0.0.1:8080` | Antarmuka web portal, manajemen sesi pengguna, proteksi CSRF, validasi input, dan propagasi header `X-Request-ID`. |
+| `auth-service` | Flask 3.1.3 / Gunicorn | Internal (Terisolasi) | Layanan autentikasi internal menggunakan hashing `PBKDF2-HMAC-SHA256`. Mencatat event audit login tanpa membocorkan password. |
+| `verification-worker` | Python Worker | Internal (Terisolasi) | Pemroses verifikasi berkas pendaftaran secara asinkron (*polling* status `SUBMITTED`) dengan *controllable failure switch* untuk simulasi insiden timeout. |
+| `app-db` | `postgres:16-alpine` | Internal (Terisolasi) | PostgreSQL 16 khusus data transaksi pendaftaran (`registrations`) dan tabel kontrol laboratorium (`lab_control`). |
+| `fluent-bit` | `fluent/fluent-bit:4.2.8` | `127.0.0.1:2020`, `127.0.0.1:24224` | *Log collector* via Docker Fluentd logging driver, *filesystem buffering* (`/var/log/flb-storage`, batas 256 MB), dan routing log ke `log-db`. |
+| `log-db` | `postgres:16-alpine` | Internal (Terisolasi) | PostgreSQL 16 khusus analitik log terpusat (`logs.fluentbit`) yang menyimpan `tag`, `time`, dan `data JSONB` dengan indeks GIN. |
+
+![Arsitektur Sistem PMB dan Pipeline Centralized Logging](../assets/gambar-pmb-arsitektur.jpg)
+*Gambar 6PMB.1: Arsitektur enam layanan PMB yang memisahkan zona aplikasi (`app-net`) dan pipeline log terpusat (`logging-net`) menggunakan Docker Fluentd logging driver dan Fluent Bit.*
 
 ![Arsitektur Integrasi Runtime dan Observability Logging](../assets/gambar-19.png)
-*Gambar 6PMB.1: Konteks arsitektur terintegrasi antara **Runtime plane** (layanan web/API dan PostgreSQL) dan **Observability plane** (`Fluent Bit` -> `Log store PostgreSQL`), sejalan dengan alur pengumpulan log dari layanan PMB ke `log-db`.*
+*Gambar 6PMB.2: Konteks arsitektur DevSecOps menyeluruh antara **Runtime plane** (layanan web/API dan PostgreSQL) dan **Observability plane** (`Fluent Bit` -> `Log store PostgreSQL`).*
 
-### Keamanan Log: Redaction dan Perlindungan Privasi
+### 2.1 Keamanan Log: Redaction dan Perlindungan Privasi
+Log yang tidak disaring berpotensi membocorkan kredensial atau melanggar regulasi privasi data (seperti UU Perlindungan Data Pribadi). Pada laboratorium ini:
+1. **Redaction Otomatis:** Fungsi `redact()` menyaring kata kunci sensitif (`password`, `authorization`, `cookie`, `session`, `bearer`, `secret`, `token`) menjadi `[REDACTED]`.
+2. **Minimasi Data (PII):** Informasi pribadi mahasiswa seperti nama lengkap dan alamat email tidak dimasukkan ke dalam payload *structured log*; log hanya mencatat pengenal pseudonim `user_ref` dan `registration_id`.
+3. **Validasi `X-Request-ID`:** Header `X-Request-ID` dari client divalidasi dengan pola regex `^REQ-[a-f0-9]{32}$`. Jika tidak sesuai, ID dari client dibuang dan diganti dengan ID baru buatan server untuk mencegah *log injection/forgery*.
 
-Log yang tidak disaring berpotensi membocorkan rahasia penting perusahaan atau melanggar regulasi privasi data (seperti UU Perlindungan Data Pribadi). Pada laboratorium ini, fungsi redact() diimplementasikan untuk menyaring kata kunci sensitif (password, authorization, cookie, session, bearer, secret, token) menjadi [REDACTED]. Selain itu, informasi pribadi mahasiswa seperti nama lengkap dan alamat email tidak dimasukkan ke dalam payload event structured log; log hanya menyimpan pengenal pseudonim user\_ref dan registration\_id.
+---
 
-### Praktikum dan Uji Coba
+## 3. LANGKAH PRAKTIKUM, HASIL PENGUJIAN & REKONSTRUKSI INSIDEN
 
-* Jalankan skrip untuk uji kesiapan environment
+### 3.1 Penyiapan Lingkungan dan Status Layanan
+Inisialisasi lingkungan dijalankan menggunakan `./scripts/setup.sh` (membuat `.env` dengan kredensial acak dan *session secret* unik) dan `./scripts/validate.sh` (memvalidasi sintaks Compose, skrip shell, serta unit test modul `common.py`). Seluruh stack dijalankan dengan `docker compose up -d --build`.
 
-Inisialisasi dilakukan menggunakan skrip ./scripts/setup.sh yang secara otomatis membuat berkas .env dengan kredensial database acak dan session secret unik. Selanjutnya, berkas ./scripts/validate.sh dijalankan untuk memvalidasi sintaks Compose, skrip shell, serta unit test modul redaction.
+Status layanan yang tercatat pada `reports/compose-ps.txt`:
 
-<img src="images/image_052.png" width="780" height="297" alt="">
+```text
+NAME                            IMAGE                         COMMAND                  SERVICE               CREATED        STATUS                    PORTS
+pmb-lab-app-db-1                postgres:16-alpine            "docker-entrypoint.s…"   app-db                12 hours ago   Up 32 seconds (healthy)   5432/tcp
+pmb-lab-auth-service-1          pmb-lab-auth-service          "gunicorn --bind 0.0…"   auth-service          12 hours ago   Up 32 seconds (healthy)   8080-8081/tcp
+pmb-lab-fluent-bit-1            fluent/fluent-bit:4.2.8       "/fluent-bit/bin/flu…"   fluent-bit            12 hours ago   Up 30 seconds             127.0.0.1:2020->2020/tcp, 127.0.0.1:24224->24224/tcp
+pmb-lab-log-db-1                postgres:16-alpine            "docker-entrypoint.s…"   log-db                12 hours ago   Up 32 seconds (healthy)   5432/tcp
+pmb-lab-registration-api-1      pmb-lab-registration-api      "gunicorn --bind 0.0…"   registration-api      12 hours ago   Up 32 seconds (healthy)   127.0.0.1:8080->8080/tcp, 8081/tcp
+pmb-lab-verification-worker-1   pmb-lab-verification-worker   "python worker.py"       verification-worker   12 hours ago   Up 32 seconds             8080-8081/tcp
+```
 
-* Jalankan container
+![Alur Investigasi Insiden dan Ketahanan Buffering Pipeline Log PMB](../assets/gambar-pmb-investigasi.jpg)
+*Gambar 6PMB.3: Alur rekonstruksi insiden mode `timeout` menggunakan `X-Request-ID` serta pengujian resiliensi buffering disk Fluent Bit saat `log-db` dihentikan.*
 
-<img src="images/image_053.png" width="757" height="194" alt="">
+### 3.2 Tahap A — Baseline (Operasi Normal)
+- **Mode Kontrol Insiden:** `none`
+- **Request ID:** `REQ-605e319b7ba846dd9d29974305cd5632`
+- **Public ID Registrasi:** `358d6dc2-31da-4457-9be7-4305e13efbb7`
+- **Status Akhir (`app-db`):** `VERIFIED` (`attempt = 1`, `failure_code = NULL`, selesai dalam ~2 detik pada `2026-10-28 03:50:34`).
 
-* Jalankan docker compose ps
+Pada kondisi normal (`./scripts/demo-normal.sh`), `registration-api` menerbitkan event `registration_submitted`, kemudian `verification-worker` mengambil antrean dan menyelesaikan verifikasi (`verification_completed`) pada percobaan pertama tanpa retry.
 
-<img src="images/image_054.png" width="780" height="257" alt="">
+### 3.3 Tahap B — Failure Injection (Simulasi Insiden Timeout)
+- **Mode Kontrol Insiden:** `timeout` (`./scripts/set-incident.sh timeout` / `./scripts/demo-incident.sh`)
+- **Request ID:** `REQ-f6ac79fb7f284e48b1a4a7db1ab25715`
+- **Public ID Registrasi:** `70012d12-f96c-4384-954c-14595c39e3f5`
+- **Status Akhir (`app-db`):** `FAILED` (`attempt = 3`, `failure_code = VERIFY-TIMEOUT`)
 
-* Tes service yang berjalan menggunakan endpoint
+Berdasarkan agregasi pada `logs.fluentbit` (`reports/incident-analysis.txt`), **service pertama dan satu-satunya** yang memicu peringatan dan kesalahan adalah **`verification-worker`** (3 event `WARN` dan 1 event `ERROR`).
 
-<img src="images/image_055.png" width="753" height="261" alt="">
+**Kronologi Rekonstruksi dari `log-db`:**
 
-* Akses endpoint <http://127.0.0.1:8080/login>
+| **No** | **Waktu (UTC)** | **Service** | **Event Name** | **Severity** | **Attempt** | **Error Code** | **Keterangan** |
+| :---: | :--- | :--- | :--- | :---: | :---: | :--- | :--- |
+| 1 | `2026-10-28 03:52:14` | `registration-api` | `registration_submitted` | `INFO` | `-` | `-` | Formulir diterima dan disimpan ke `app-db`. |
+| 2 | `2026-10-28 03:52:14` | `registration-api` | `http_request` | `INFO` | `-` | `-` | Respons HTTP dicatat dengan `request_id` yang sama. |
+| 3 | `2026-10-28 03:52:15` | `verification-worker` | `verification_retry` | `WARN` | `1` | `-` | Koneksi dependensi timeout; percobaan ulang ke-1. |
+| 4 | `2026-10-28 03:52:16` | `verification-worker` | `verification_retry` | `WARN` | `2` | `-` | Koneksi masih timeout; percobaan ulang ke-2. |
+| 5 | `2026-10-28 03:52:17` | `verification-worker` | `verification_retry` | `WARN` | `3` | `-` | Koneksi masih timeout; batas maksimal retry ke-3. |
+| 6 | `2026-10-28 03:52:18` | `verification-worker` | `dependency_timeout` | `ERROR` | `3` | `VERIFY-TIMEOUT` | Worker menandai transaksi `FAILED` dan menghentikan retry. |
 
-<img src="images/image_056.png" width="730" height="616" alt="">
+### 3.4 Tahap C — Recovery (Pemulihan Transaksi)
+- **Langkah Pemulihan:** Mode insiden dikembalikan ke `none` melalui `./scripts/set-incident.sh none`.
+- **Transaksi Baru:** `REQ-72bb18c6ba45424fb47c9fcdfc588b38` (`public_id`: `f107084a-80e2-4ca9-80d3-8ad627d05dd6`) berhasil diproses menjadi **`VERIFIED`** (`attempt = 1`) pada `2026-10-28 03:53:11`.
+- **Mengapa transaksi lama (`FAILED`) tidak otomatis berubah?** Status `FAILED` merupakan *terminal state*. Worker hanya melakukan *polling* pada baris berstatus `SUBMITTED` agar tidak terjebak memproses ulang record gagal secara terus-menerus (*resource exhaustion*).
 
-* Daftarkan Mahasigma dengan menggunakan skrip ./scripts/demo-normal.sh
+### 3.5 Tahap D — Resilience Logging (Buffering & Recovery `log-db`)
+- **Langkah Pengujian (`./scripts/demo-resilience.sh`):**
+  1. Layanan `log-db` dihentikan sementara (`docker compose stop log-db`).
+  2. Transaksi baru dikirimkan saat `log-db` mati: `REQ-58bfe141b20f481cb65634d5e860035e` (`public_id`: `2bd2914e-9240-4d38-afb4-94aa85f3177f`).
+- **Hasil Pengamatan:**
+  - Aplikasi tetap memproses pendaftaran hingga status **`VERIFIED`** di `app-db`, membuktikan *decoupling* antara transaksi bisnis dan logging backend.
+  - Fluent Bit menahan chunk log pada buffer filesystem (`/var/log/flb-storage`) dan mencatat peringatan retry pada log internalnya.
+  - Setelah `log-db` dijalankan kembali (`docker compose start log-db`), Fluent Bit secara otomatis melakukan *flush* backlog sehingga event `REQ-58bfe141b20f481cb65634d5e860035e` tercatat di `logs.fluentbit`.
 
-<img src="images/image_057.png" width="745" height="302" alt="test skrip normal.png">
+Rekap status seluruh transaksi dari `reports/registration-status.txt`:
 
-* Menjalankan skenario insiden
+```text
+              public_id               |  status  | attempt |  failure_code  |              request_id              |          updated_at           
+--------------------------------------+----------+---------+----------------+--------------------------------------+-------------------------------
+ 358d6dc2-31da-4457-9be7-4305e13efbb7 | VERIFIED |       1 |                | REQ-605e319b7ba846dd9d29974305cd5632 | 2026-10-28 03:50:34.304546+00
+ 70012d12-f96c-4384-954c-14595c39e3f5 | FAILED   |       3 | VERIFY-TIMEOUT | REQ-f6ac79fb7f284e48b1a4a7db1ab25715 | 2026-10-28 03:52:18.120059+00
+ f107084a-80e2-4ca9-80d3-8ad627d05dd6 | VERIFIED |       1 |                | REQ-72bb18c6ba45424fb47c9fcdfc588b38 | 2026-10-28 03:53:11.754891+00
+ 2bd2914e-9240-4d38-afb4-94aa85f3177f | VERIFIED |       1 |                | REQ-58bfe141b20f481cb65634d5e860035e | 2026-10-28 03:54:09.010932+00
+(4 rows)
+```
 
-<img src="images/image_058.png" width="741" height="251" alt="">
+---
 
-* Setelah itu lakukan simulasi via browser dengan menambahkan data peserta didik baru
+## 4. JAWABAN PERTANYAAN ANALITIS
 
-<img src="images/image_059.png" width="780" height="401" alt="">
+1. **Mengapa status container `Up` tidak membuktikan fungsi bisnis sehat?**  
+   Status `Up` hanya menandakan proses utama (`PID 1`) di dalam container belum keluar (*exit*). Status tersebut tidak memeriksa apakah worker mengalami *deadlock*, apakah koneksi ke dependensi eksternal timeout, atau apakah transaksi bisnis berhasil diselesaikan.
+2. **Apa perbedaan *event time*, waktu penerimaan collector, dan waktu penyimpanan database?**  
+   *Event time* adalah waktu saat aplikasi menulis log; waktu penerimaan collector adalah waktu saat Fluent Bit menerima paket dari Docker logging driver; sedangkan waktu penyimpanan database adalah waktu commit `INSERT` di PostgreSQL `log-db`. Selisih ketiganya menunjukkan latensi pipeline atau antrean buffering.
+3. **Mengapa nama dan email tidak dimasukkan ke *structured log*?**  
+   Nama dan email termasuk *Personally Identifiable Information (PII)*. Prinsip *data minimization* (UU PDP/GDPR) melarang penyimpanan PII mentah di log terpusat agar tidak memperluas risiko kebocoran data pada analitik maupun backup.
+4. **Apa risiko penggunaan `request_id` dari client tanpa validasi?**  
+   Rentan terhadap *log injection/forgery* (penyisipan karakter newline atau JSON palsu) dan *cross-trace hijacking* (mengacaukan korelasi transaksi pengguna lain). Validasi regex `^REQ-[a-f0-9]{32}$` mencegah penyalahgunaan tersebut.
+5. **Apa yang terjadi bila buffer Fluent Bit mencapai batas 256 MB (`storage.total_limit_size 256M`)?**  
+   Fluent Bit mengaktifkan *backpressure* dengan menjeda input plugin. Jika buffer driver Docker juga penuh, log baru dapat dibuang (*dropped*) agar aplikasi tidak mengalami *blocking* berkepanjangan.
+6. **Bagaimana mendeteksi duplikasi record setelah retry (karena semantik *at-least-once*)?**  
+   Dengan mengelompokkan record berdasarkan kombinasi kunci (`request_id`, `event`, `attempt`) menggunakan `HAVING count(*) > 1`, atau menambahkan kolom `event_hash` (SHA-256) dengan konstrain `UNIQUE` pada tabel target.
+7. **Kapan PostgreSQL tidak lagi sesuai sebagai backend log utama?**  
+   Ketika laju ingesti mencapai puluhan ribu event per detik (overhead ACID/WAL tinggi) atau kapasitas mencapai puluhan terabyte yang membutuhkan pencarian teks penuh berkecepatan tinggi; pada skala tersebut lebih tepat menggunakan ClickHouse, Grafana Loki, atau Elasticsearch.
+8. **Kontrol apa yang harus ditambahkan sebelum arsitektur serupa dipakai pada produksi?**  
+   Enkripsi **mTLS** antar-komponen dan ke database, pengelolaan rahasia via **Secret Manager** (bukan `.env` teks biasa), *time-based partitioning* dan *retention policy*, *automated log masking*, serta *real-time alerting* untuk lonjakan event `ERROR`.
 
-* Kemudian lakukan verifikasi
+---
 
-<img src="images/image_060.png" width="780" height="333" alt="">
+## 5. RINGKASAN BUKTI AUDIT (EVIDENCE MINIMUM)
 
-* Matikan mode insiden
+Seluruh artefak bukti dikumpulkan otomatis melalui `./scripts/collect-evidence.sh` ke direktori `Tugas6PMB/reports/` tanpa menyertakan `.env`:
 
-<img src="images/image_061.png" width="738" height="157" alt="">
+| **Berkas Bukti** | **Deskripsi Isi** |
+| :--- | :--- |
+| [`reports/registration-status.txt`](../Tugas6PMB/reports/registration-status.txt) | Status 4 transaksi pengujian (Baseline, Incident, Recovery, Resilience) di `app-db`. |
+| [`reports/incident-analysis.txt`](../Tugas6PMB/reports/incident-analysis.txt) | Hasil query volume event per tag (`217` registration-api, `83` auth-service, `9` verification-worker), kronologi insiden, dan audit secret (`0 rows`). |
+| [`reports/compose-ps.txt`](../Tugas6PMB/reports/compose-ps.txt) | Status kesehatan seluruh 6 container Docker Compose. |
+| [`reports/fluent-bit-metrics.json`](../Tugas6PMB/reports/fluent-bit-metrics.json) | Metrik internal Fluent Bit (`18` record input `forward.0`, `0` error output, `0` dropped records). |
+| [`reports/config-sha256.txt`](../Tugas6PMB/reports/config-sha256.txt) | Checksum SHA-256 untuk 10 berkas konfigurasi dan kode sumber (`compose.yaml`, `app/*.py`, `fluent-bit.conf`, skrip init & query). |
 
-* Melakukan penelusuran requeest id
+**Hasil Audit Secret (`reports/incident-analysis.txt`):**  
+Query pemeriksaan pola sensitif `(password|passwd|authorization|bearer|cookie|session[_-]?secret|api[_-]?key)` pada `logs.fluentbit` menghasilkan **`0 rows`** — terbukti tidak ada kebocoran kredensial pada log terpusat.
 
-<img src="images/image_062.png" width="780" height="262" alt="">
+---
 
-<img src="images/image_063.png" width="780" height="504" alt="">
+## 6. PERNYATAAN KETERBATASAN PENGUJIAN & KESIMPULAN
 
-<img src="images/image_064.png" width="776" height="464" alt="">
+### 6.1 Keterbatasan Pengujian
+1. Pengujian dilakukan pada lingkungan lokal terisolasi (Docker Compose dengan HTTP `localhost`), bukan klaster produksi multi-node dengan TLS/mTLS.
+2. Injeksi kegagalan menggunakan *controllable failure switch* (`lab_control.incident_mode = 'timeout'`) yang bersifat deterministik, bukan *chaos testing* jaringan fisik.
+3. Seluruh akun dan data pendaftaran (`student`) bersifat sintetis dan tidak memuat data pribadi nyata.
 
-| **No** | **Service** | **Event Name** | **Severity** | **Attempt** | **Error Code** | **Uraian Kronologis Kejadian** |
-| --- | --- | --- | --- | --- | --- | --- |
-| 1 | registration-api | registration\_submitted | INFO | - | - | Formulir diterima dan disimpan ke database pendaftaran. |
-| 2 | verification-worker | verification\_started | INFO | - | - | Worker mengambil antrean transaksi dan memulai verifikasi. |
-| 3 | verification-worker | verification\_retry | WARN | 1 | - | Koneksi ke document-verifier timeout. Percobaan ulang ke-1. |
-| 4 | verification-worker | verification\_retry | WARN | 2 | - | Koneksi masih timeout. Percobaan ulang ke-2. |
-| 5 | verification-worker | verification\_retry | WARN | 3 | - | Koneksi masih timeout. Percobaan ulang ke-3 (batas maksimal). |
-| 6 | verification-worker | dependency\_timeout | ERROR | 3 | VERIFY-TIMEOUT | Worker menandai transaksi FAILED dan menghentikan retry loop. |
-
-* Uji test buffering dan resilensi
-
-<img src="images/image_065.png" width="753" height="433" alt=""><img src="images/image_066.png" width="748" height="206" alt="">
-
-* Menjalankan verify.sh
-
-<img src="images/image_067.png" width="744" height="368" alt="">
-
-* Test Redaction
-
-<img src="images/image_068.png" width="746" height="251" alt="">
-
-* Tes Evidence
-
-<img src="images/image_069.png" width="757" height="85" alt="">
+### 6.2 Kesimpulan
+Implementasi *centralized logging* berbasis **Fluent Bit** dan **PostgreSQL (`JSONB`)** pada studi kasus PMB berhasil membuktikan korelasi lintas layanan melalui `X-Request-ID`, merekonstruksi akar masalah `VERIFY-TIMEOUT` pada `verification-worker`, serta mempertahankan kelangsungan transaksi bisnis meskipun backend log sempat dihentikan (*filesystem buffering*). Seluruh kontrol privasi (*redaction* dan penghilangan PII) terverifikasi berjalan dengan **0 temuan kebocoran secret**.
